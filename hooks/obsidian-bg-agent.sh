@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 # obsidian-bg-agent.sh - PostCompact vault propagation hook
 #
 # Fires after Claude compacts the conversation context. Reads the session
@@ -228,15 +232,13 @@ log_run "starting" summary_chars "${#SUMMARY}" hints_chars "${#PROJECT_HINTS}"
   # (a page read by /research, a transcript, a cloned repo's README), so the
   # tool surface must be a real boundary rather than an instruction the model
   # is asked to respect. Filesystem only: no Bash, no network.
-  # --tools is the flag that limits which built-in tools exist in the session;
-  # --allowedTools only pre-approves tools and, on its own, leaves every other
-  # built-in tool (Bash, WebFetch, WebSearch, ...) available - and with
-  # --dangerously-skip-permissions nothing would stop them. --allowedTools stays
-  # as a harmless pre-approval for the same list. MCP tools are not covered by
-  # --tools; --strict-mcp-config with no --mcp-config keeps them out.
+  # --tools limits which built-in tools exist in this session to
+  # Read, Write, Edit, Glob, and Grep. --allowedTools only pre-approves tools,
+  # so it is not used for this restriction: with --dangerously-skip-permissions
+  # it would leave Bash, WebFetch, and WebSearch available. MCP tools are not
+  # covered by --tools; --strict-mcp-config with no --mcp-config keeps them out.
   claude --dangerously-skip-permissions --strict-mcp-config \
     --tools "Read,Write,Edit,Glob,Grep" \
-    --allowedTools "Read,Write,Edit,Glob,Grep" \
     -p < "$PROMPT_FILE" >> "$BG_LOG" 2>&1
   EXIT_CODE=$?
   rm -f "$PROMPT_FILE"

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """/notebooklm [topic]: vault-first source-grounded research via Gemini File Search.
 
 Same shape as /research-deep: one command, one HTTP call, no browser. Uses Google's
@@ -7,7 +11,8 @@ Gemini File Search API (generally available, $0.15/M tokens indexed, storage fre
 Flow:
   1. Scan the vault for notes related to the topic (Research/NotebookLM/ excluded).
   2. Upload the top 12 most relevant notes to an ephemeral Gemini File Search store.
-  3. Ask Gemini (default gemini-2.5-pro) for a synthesis grounded against that store.
+  3. Ask Gemini (default gemini-2.5-flash, then down the shared model ladder) for a
+     synthesis grounded against that store.
   4. Write the AI-first synthesis to Research/NotebookLM/YYYY-MM-DD - <slug>.md.
   5. Delete the File Search store.
   6. Emit a propagation payload for /obsidian-save.
@@ -33,6 +38,9 @@ from .lib.config import NOTEBOOKLM_MODEL, VAULT_PATH, get_required
 from .lib.gemini import GEMINI_DEFAULT_MODEL, MODEL_LADDER
 from .lib.vault import slugify
 from .lib.vault_terms import topic_terms
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sweep_non_ascii import clean_markdown_text  # noqa: E402
 
 MAX_BUNDLE_NOTES = 12
 NOTEBOOKLM_DIR = VAULT_PATH / "Research" / "NotebookLM"
@@ -166,7 +174,7 @@ def upload_and_wait(client: genai.Client, store_name: str, hit: dict) -> None:
         operation = client.file_search_stores.upload_to_file_search_store(
             file=tmp_path,
             file_search_store_name=store_name,
-            config={"display_name": safe_display_name(hit["path"])},
+            config={"display_name": safe_display_name(hit["path"]), "mime_type": "text/markdown"},
         )
         deadline = time.time() + 300
         while not operation.done:
@@ -197,7 +205,7 @@ def save_note(
         model=used_model,
         baseline_count=len(hits),
         baseline_links="\n".join(f"- [[{h['path']}]]" for h in hits),
-        response=response_text,
+        response=clean_markdown_text(response_text),
     )
     note_path.write_text(body, encoding="utf-8")
     return note_path

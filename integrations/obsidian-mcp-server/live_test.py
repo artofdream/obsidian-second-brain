@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """Live MCP round-trip test for the Obsidian connector.
 
 Drives server.py with a real MCP client over stdio - the same protocol Hermes
@@ -5,8 +9,8 @@ Agent / Claude Desktop / Cursor use - and exercises every tool. Proves the
 connector works end-to-end without needing Hermes itself installed.
 
 Usage:
-    OBSIDIAN_VAULT_PATH=/path/to/vault uv run --no-project --with 'mcp<2' python live_test.py
-    OBSIDIAN_VAULT_PATH=/path/to/vault uv run --no-project --with 'mcp<2' python live_test.py --save "query"
+    OBSIDIAN_VAULT_PATH=/path/to/vault uv run --no-project --with 'mcp>=2.3,<3' python live_test.py
+    OBSIDIAN_VAULT_PATH=/path/to/vault uv run --no-project --with 'mcp>=2.3,<3' python live_test.py --save "query"
 
 Without --save the run is read-only (safe against a real vault). With --save it
 also writes one test note to the vault's Inbox/.

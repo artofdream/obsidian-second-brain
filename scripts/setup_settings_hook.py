@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Register the SessionStart context hook in ~/.claude/settings.json (idempotent).
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
+"""Register the SessionStart context hook and the vault-first PreToolUse nudge in
+~/.claude/settings.json (idempotent).
 
 install.sh calls this for the skill / manual install so slash commands get the skill
 root published into context, exactly as the plugin install does on its own. Without it,
@@ -40,6 +45,14 @@ def hook_command(path: Path) -> str:
 
 HOOK_CMD = hook_command(HOOK_PATH)
 
+# The vault-first nudge: a PreToolUse reminder, on Grep, Glob and Bash calls that
+# search the vault, to use OSB search instead (it skips _export/, .trash/ and
+# backup copies), and on Bash calls that write a note, to use Write or Edit so the
+# write-time check runs. Never blocks; OSB_VAULT_NUDGE=0 turns it off.
+NUDGE_PATH = Path.home() / ".claude" / "skills" / "obsidian-second-brain" / "hooks" / "vault-first-nudge.sh"
+NUDGE_CMD = hook_command(NUDGE_PATH)
+NUDGE_MATCHER = "Grep|Glob|Bash"
+
 
 def register(settings: dict) -> tuple[dict, str]:
     """Add or refresh the load_vault_context SessionStart hook. Pure: no I/O."""
@@ -59,6 +72,22 @@ def register(settings: dict) -> tuple[dict, str]:
     return settings, "added"
 
 
+def register_nudge(settings: dict) -> tuple[dict, str]:
+    """Add or refresh the vault-first PreToolUse hook. Pure: no I/O."""
+    hooks = settings.setdefault("hooks", {})
+    pre_tool = hooks.setdefault("PreToolUse", [])
+    for group in pre_tool:
+        for h in group.get("hooks", []):
+            if "vault-first-nudge" in h.get("command", ""):
+                if h["command"] == NUDGE_CMD:
+                    return settings, "unchanged"
+                h["command"] = NUDGE_CMD
+                return settings, "refreshed"
+    pre_tool.append({"matcher": NUDGE_MATCHER,
+                     "hooks": [{"type": "command", "command": NUDGE_CMD, "timeout": 5}]})
+    return settings, "added"
+
+
 def main() -> int:
     path = Path.home() / ".claude" / "settings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,13 +98,17 @@ def main() -> int:
         except (json.JSONDecodeError, ValueError):
             print("  settings.json is not valid JSON - add this SessionStart hook manually:")
             print(f"    {HOOK_CMD}")
+            print("  And this PreToolUse hook (matcher Grep|Glob|Bash, timeout 5):")
+            print(f"    {NUDGE_CMD}")
             return 0
     else:
         settings = {}
 
     settings, action = register(settings)
+    settings, nudge_action = register_nudge(settings)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     print(f"  SessionStart context hook {action} in {path}.")
+    print(f"  Vault-first PreToolUse nudge {nudge_action} in {path} (off: OSB_VAULT_NUDGE=0).")
     return 0
 
 

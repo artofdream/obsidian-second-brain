@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 
 set -e
 
@@ -7,6 +11,7 @@ SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Windows shells, HOME elsewhere. See scripts/platform-home.sh.
 . "$SKILL_DIR/scripts/platform-home.sh"
 osb_platform_home
+. "$SKILL_DIR/scripts/link-launcher.sh"
 COMMANDS_DIR="$OSB_HOME/.claude/commands"
 
 # Pull latest
@@ -33,6 +38,9 @@ for file in "$SKILL_DIR/commands/"*.md; do
   fi
 done
 [ "$updated" -gt 0 ] && echo "  $updated command(s) refreshed (copied, not symlinked)"
+
+# Refresh the osb terminal command link (adds it for installs that predate it).
+osb_link_launcher "$SKILL_DIR"
 
 echo ""
 echo "Done. Restart Claude Code to pick up the changes."

@@ -173,7 +173,12 @@ ai-first: true
 ---
 ```
 
-These four are exactly what the write-time validator checks (`hooks/validate-ai-first.sh`): `date`, `type`, `tags`, `ai-first: true`. A note missing any of them warns on every write.
+These four are exactly what the AI-first validator checks (`hooks/validate-ai-first.sh`): `date`, `type`, `tags`, `ai-first: true`. Whether it runs on its own depends on the host:
+
+- Claude Code with the skill's hooks installed: the validator runs after every write and warns on a note missing any of them.
+- Codex after `scripts/setup_codex_hooks.py` has added the hooks and you have trusted them with `/hooks`: the validator runs after every `apply_patch` the same way.
+- Cursor with Settings -> Agents -> Third-Party Imports on (the default), which runs the Claude Code plugin's hooks, or after `scripts/setup_cursor_hooks.py` on an install without that plugin: the validator runs after every `Write` the same way.
+- Every other host (Codex or Cursor without the hooks above, Antigravity, OpenCode, Gemini CLI, Hermes, Pi, Grok Bot, cron agents, scripts): nothing runs on write. After writing notes, run the same check yourself and fix what it reports: `uv run --directory "<skill>" scripts/check_notes.py --path "<vault>" "<note>"`. `<skill>` is the folder this skill is installed in. Add more notes as further arguments, or pass `--changed` in place of a note for every note git sees as modified. It exits 1 while any note still fails. The script needs Python 3.10 or newer, which `uv` supplies; a `python3` older than that fails on import.
 
 Note types: `daily` | `project` | `task` | `person` | `devlog` | `log` | `deal` | `goal` | `mention` | `content`
 
@@ -234,6 +239,12 @@ Completed:
 
 ---
 
+## Corrections
+
+> When the owner corrects the same thing twice, it becomes one line here, with the date: `- Send invoices on the 20th, not the 15th (added 2026-01-15)`. `/obsidian-correct` proposes the line and `/obsidian-learn` lists lines older than 90 days, so each one is kept, rewritten or dropped. A kept line gets `(checked YYYY-MM-DD)`. Keep only what the vault cannot tell an agent on its own.
+
+---
+
 ## Do Not Touch
 
 - `Templates/` - Never modify templates during normal vault operations
@@ -255,5 +266,12 @@ Completed:
 - A team change happens (new manager, new colleagues)
 - A folder is restructured
 - Active priorities shift significantly
+- A line in `## Corrections` is more than 90 days old (`/obsidian-learn` lists them)
 
 The user can trigger this with: *"Update my `_CLAUDE.md`"* or *"Regenerate my vault manifest."*
+
+<!-- author-credit -->
+
+---
+
+From [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain), created by Eugeniu Ghelbur (AI Automation Engineer working on agent memory). Questions or consulting: [LinkedIn](https://www.linkedin.com/in/eugeniu-ghelbur/) or [e.ghelbur@gmail.com](mailto:e.ghelbur@gmail.com). More: [The AI Operator](https://theaioperator.io/?utm_source=github&utm_medium=file-credit) | [X](https://x.com/eugeniu_ghelbur) | [GitHub](https://github.com/eugeniughelbur). MIT license.

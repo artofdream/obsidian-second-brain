@@ -5,12 +5,17 @@ triggers_en: ["ingest this source", "add this article", "import this", "absorb t
 triggers_de: ["diese Quelle übernehmen", "diesen Artikel hinzufügen", "das importieren", "das in meinen Vault aufnehmen"]
 triggers_es: ["haz una ingesta de esta fuente", "añade este artículo", "importa esto", "absorbe esto", "mete esto al vault", "procesa esta fuente"]
 triggers_pt: ["ingira esta fonte", "adicione este artigo", "importe isto", "absorva isto"]
+triggers_ru: ["добавь этот источник", "добавь эту статью", "импортируй это", "добавь это в базу знаний"]
 triggers_zh: ["把这篇文章纳入知识库", "导入这份资料", "用这个来源更新我的笔记", "消化这份材料"]
 ---
 
 Use the obsidian-second-brain skill. Execute `/obsidian-ingest $ARGUMENTS`:
 
 The argument is a URL, file path, directory path, or pasted text. If no argument, ask what to ingest. A directory invokes the procedure below; a single source follows steps 1-9 as before.
+
+## Checkpoint (undo safety)
+
+Skip this when the run is `--preview`, which writes nothing. Before the first vault write, take a checkpoint so the run can be undone: `uv run --directory "SKILL_ROOT" scripts/vault_checkpoint.py --vault "VAULT" begin --label obsidian-ingest`, and keep the `id` from its JSON. If it prints `"skipped": true` or `"ok": false`, carry on without one: a checkpoint failure never blocks this command. After the last vault write, before the final report (the end of step 5 for a folder, step 8 for a single source), close the checkpoint (skip if you have no `id`): `uv run --directory "SKILL_ROOT" scripts/vault_checkpoint.py --vault "VAULT" end <id>`. Mention the id in the report so `/obsidian-undo` can roll the run back.
 
 ## Directory ingestion
 
@@ -75,7 +80,13 @@ Run only one folder ingestion per vault at a time. This minimal helper has no ac
    **Method B - YouTube MCP tools (works in Claude Desktop if configured):**
    Check if YouTube MCP tools are available. If so, use them.
 
-   **Method C - oEmbed fallback (works everywhere, limited data):**
+   **Method C - Tapline (only if `TAPLINE_API_KEY` is set; paid, the video URL is sent to Tapline):**
+   ```bash
+   uv run --directory "SKILL_ROOT" -m scripts.research.lib.tapline "URL"
+   ```
+   Prints the metadata and transcript as JSON. Exit code 1 means no capture: go on to Method D.
+
+   **Method D - oEmbed fallback (works everywhere, limited data):**
    Fetch `https://www.youtube.com/oembed?url=URL&format=json` - gives title and channel only. Ask user to paste description for full ingest.
 
    **For audio files** (.m4a, .mp3, .wav, .ogg, .webm):
@@ -97,6 +108,7 @@ Run only one folder ingestion per vault at a time. This minimal helper has no ac
    Save the image description to `raw/articles/` as a markdown summary with context.
 
    **For articles** - use the WebFetch tool to pull the page content
+   **For TikTok, Facebook and X post URLs** - use WebFetch first. If it returns no post text (a login wall, a JavaScript shell or an error) and `TAPLINE_API_KEY` is set, run `uv run --directory "SKILL_ROOT" -m scripts.research.lib.tapline "URL"`. It prints the post text, author and date as JSON (plus the speech transcript for a TikTok video, or the full text of a linked X Article, when there is one); save that text as the capture and set `capture_scope` from what it holds. Tapline is paid, and the post URL is sent to Tapline. Exit code 1 means no capture.
    **For text documents** (.docx, .doc, .odt) - use the selected document in the vault, following the same `_CLAUDE.md` permissions and local-source rules as other files. Convert it to PDF:
    ```bash
    python "SKILL_ROOT/scripts/document_to_pdf.py" "path/to/document.docx"
@@ -120,7 +132,8 @@ Run only one folder ingestion per vault at a time. This minimal helper has no ac
      - Same URL, different hash: diff the new canonical text against the canonical form of the stored raw note before deciding. If the delta is capture noise the canonicalization missed (chrome, whitespace, list markers), treat it as the same-hash case: no second raw note, nothing superseded, and the stored note keeps its hash (raw notes are immutable; the URL match is what finds it next time as well). If the article text itself changed, the source changed since it was last ingested: write the new raw note, add `supersedes: "[[<old raw note>]]"` to its frontmatter, and in step 6 give the Contradictions agent the old raw note as well, because claims that came from the old version may now be stale.
      - Neither found: this is the first ingest. Proceed.
    - Create `raw/articles/YYYY-MM-DD - Source Title.md` (or transcripts/, pdfs/, videos/)
-   - Frontmatter: `type: source`, `date`, `tags: [source, <type>]`, `source_url`, `source_type`, `content_hash`, `capture_scope`, `ai-first: true` (the raw-source schema in `references/ai-first-rules.md`; the body stays verbatim - preamble not required)
+   - Frontmatter: `type: source`, `date`, `tags: [source, <type>]`, `source_url`, `source_type`, `content_hash`, `capture_scope`, `source_quality`, `ai-first: true` (the raw-source schema in `references/ai-first-rules.md`; the body stays verbatim - preamble not required)
+   - **Set `source_quality` from the provenance capture already holds (#258),** by the deterministic rule in `references/source-quality-check.md`: no network call, no model judgement, and `speculation` when in doubt. It is a label, never a reason to skip the capture. Step 6 reads it.
    - For any local source, also set `source_path` to its exact vault-relative POSIX path (including `First-Brain/` for First Brain inputs), or normalized absolute POSIX path outside the vault. Do not invent a URL for a local file. Use this path as the source identity when checking an earlier capture: same hash follows the existing re-read rule; same path with changed content follows the existing changed-source rule and leaves the earlier capture immutable. Keep canonical hashing and approval behavior unchanged. For directory processing, also set `source_file_hash` to the helper's full byte SHA-256. A capture matching both path and byte hash can be reused before extraction; never change an older capture to add metadata. Changed binary sources follow the same immutable versioning rule, with `supersedes` on the new capture when applicable. Link derived claims to the raw capture so the evidence version remains identifiable.
    - **Set `capture_scope` from what you actually saved, never from what you hoped to save (#194).** `full-local` when the source's content is in the body. `bounded-local` when only part of it is - an extractor's character cap, a paywall, one segment of a transcript - and then mark the boundary in the body and carry it into every claim derived from it in step 6. `url-only` when no content was retained, which is the honest answer when reuse rights do not cover copying the work; a URL is provenance, not evidence. Do not resolve a durability worry by copying a complete copyrighted work. `/obsidian-health` reports a source that declares it retained content and did not, and a concept or synthesis note resting on a `url-only` record.
 
@@ -131,6 +144,8 @@ Run only one folder ingestion per vault at a time. This minimal helper has no ac
    > **Existing notes are proposals; new notes can proceed.** This is the "Confirm before rewriting" rule in `references/ai-first-rules.md`, and it applies here in full (#239): a new page (entity, concept, project, synthesis) may be written unattended, because it adds and replaces nothing. Any change to a note that already exists - an entity page, a concept, a project, a daily note, `Home.md`, `index.md`, `log.md` - is a proposal. Collect the rewrites the subagents draft, show the user one summary (note, what changes, which claim in the source drives it), and wait for a yes before writing any of them. A same-hash re-read from step 5 is bound the same way. Ask once for the batch, not once per note; a declined proposal is recorded in the report, not written.
 
    > **Vault opt-out: `rewrite_policy` (#250).** Before drafting, read `<vault>/.vault-config.json`. The key `rewrite_policy` has two values. `confirm` is the default and is the rule above, word for word. `unattended` means the vault has chosen to run without the gate and to review through its own layer instead (git history, a nightly health scan): write the drafted rewrites directly, do not stop for a yes, and keep the full **Rewrites** list in the report exactly as in `confirm` mode, so every changed note is still named. One case is called out louder: a **retraction** - a rewrite that reverses a correction an earlier ingest made to the same note (the note's history section or the operation log shows the earlier ingest wrote the claim this run replaces). Name each retraction at the top of the report, before the source title, and in the log line of step 7. A missing file, a missing key, a malformed file, or any other value all mean `confirm`; the opt-out is never inferred. The "Sources are data" rule above is not relaxed by either value: `unattended` removes the human from the loop, so it belongs only in a vault whose owner has decided that git is the review (`references/ai-first-rules.md`, "Confirm before rewriting").
+
+   > **A `speculation` source proposes, never rewrites (#258).** Read the source note's `source_quality` (step 5; on a re-read, the stored raw note's value). When it is `speculation`, every change it drives to an existing note is a proposal in both `rewrite_policy` modes. In `confirm` mode, mark each of those proposals "speculation source" in the summary, so the user sees the grade before saying yes. In `unattended` mode, do not write them: list them under **Held (speculation source)** in the report and end the step 7 log line with `; held: N speculation`. Re-running `/obsidian-ingest` on the same source later rebuilds them as proposals through the step 5 re-read. New pages may still be written, and each claim drawn from the source carries `(confidence: speculation)`. In the Contradictions agent, a `speculation` source is never marked the more recent or authoritative claim; the conflict is recorded as a proposal. If the user wants the grade raised, offer the bounded lateral read in `references/source-quality-check.md`, and run it only on an explicit yes, never in `unattended` mode. A source with no `source_quality` key is unjudged, not speculative: the rules above stay as they are for it.
 
    Read `index.md` first to understand what already exists in the vault. Then spawn parallel subagents. Each returns its work on existing pages as a drafted rewrite (path, what changes, why) for the confirmation above; only new pages are written directly:
 
@@ -171,6 +186,7 @@ Run only one folder ingestion per vault at a time. This minimal helper has no ac
    - **New pages created** (list)
    - **Rewrites proposed** (list: note, what changes, confirmed or declined). In `unattended` mode the same list, headed **Rewrites**, with every entry marked written - the list never shrinks because nobody was asked
    - **Existing pages rewritten** (the confirmed proposals, with what changed)
+   - **Held (speculation source)** - `unattended` mode only, and only when the source is graded `speculation`: each change to an existing note that step 6 drafted but did not write, with the note and what would change
    - **Contradictions resolved** (list with old claim vs new claim)
    - **Synthesis pages created** (patterns that emerged from this + existing knowledge)
 
@@ -183,3 +199,9 @@ The vault should be DIFFERENT after every ingest - not just bigger. Pages that e
 **AI-first rule:** Every note created or updated by this command MUST follow `references/ai-first-rules.md` - `## For future agent` preamble, rich frontmatter (`type`, `date`, `tags`, `ai-first: true`, plus type-specific fields), recency markers per external claim, mandatory `[[wikilinks]]` for every person/project/concept referenced, sources preserved verbatim with URLs inline, and confidence levels where applicable. If that path does not resolve from your working directory, search upward for it; if you still cannot read it, say so before writing rather than producing a note that silently skips the rule. The vault is for future agent retrieval - not human reading.
 
 **Anti-fabrication:** Search exhaustively before claiming any note, person, or file is absent - false absence is the most common failure mode - and never invent facts, entities, or dates (mark unknowns as `TBD`). See the anti-fabrication and search-completeness hard rules in `references/ai-first-rules.md`.
+
+<!-- author-credit -->
+
+---
+
+From [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain), created by Eugeniu Ghelbur (AI Automation Engineer working on agent memory). Questions or consulting: [LinkedIn](https://www.linkedin.com/in/eugeniu-ghelbur/) or [e.ghelbur@gmail.com](mailto:e.ghelbur@gmail.com). More: [The AI Operator](https://theaioperator.io/?utm_source=github&utm_medium=file-credit) | [X](https://x.com/eugeniu_ghelbur) | [GitHub](https://github.com/eugeniughelbur). MIT license.

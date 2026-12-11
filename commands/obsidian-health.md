@@ -5,6 +5,7 @@ triggers_en: ["vault health", "check vault", "audit vault", "vault diagnostics"]
 triggers_de: ["Vault-Gesundheit", "Vault prüfen", "Vault auditieren", "Vault-Diagnose"]
 triggers_es: ["salud del vault", "revisa el vault", "audita el vault", "diagnóstico del vault"]
 triggers_pt: ["saúde do vault", "verifique o vault", "audite o vault", "diagnóstico do vault"]
+triggers_ru: ["проверь хранилище", "здоровье хранилища", "аудит заметок", "диагностика хранилища"]
 triggers_zh: ["检查知识库健康状况", "给我的知识库做体检", "审计我的笔记库", "诊断知识库问题"]
 ---
 
@@ -18,6 +19,7 @@ Use the obsidian-second-brain skill. Execute `/obsidian-health`:
    - **`source_quality` findings?** (#258) A `warning` names a concept, synthesis or other note that cites only sources graded `speculation`: provenance unknown, derived or conflicting. It is not a claim that the note is wrong. Offer to corroborate its claims with a better source (the bounded lateral read in `references/source-quality-check.md`, only on an explicit yes), or to say in the note that they are unverified. A source with no `source_quality` is unjudged and never reported. `"source_quality_policy": "silent"` in `.vault-config.json` mutes the check.
    - **`source_quality_unlabelled` findings?** (#258) A `warning` names a `type: source` note whose first lines say it is unverified, unconfirmed or speculative while its frontmatter has no `source_quality`. The prose is right, the field is missing. Offer to add `source_quality: speculation`, or a higher grade if the note shows the provenance capture saw. The same policy key mutes it.
    - **`rewrite_policy: unattended` info line?** The vault has opted out of the confirm-before-rewrite gate in `/obsidian-ingest` (#250) and reviews rewrites through its own layer. Nothing to fix; the line is there so a reader of the report knows the vault runs without the gate. Remove the key from `.vault-config.json` to restore the default.
+   - **Architecture notes present?** If the vault has notes with `type: architecture-overview`, also run `uv run --directory "SKILL_ROOT" scripts/architect_staleness.py --vault ~/path/to/vault --json` (read-only; it runs git only inside the code repo named by the note's `codebase-path`). Report each overview with `stale: true` as one info finding: commits behind, the stale module notes, new or vanished modules. A `status` of `unknown-commit` or `missing-repo` is an info line, not an error. Do not refresh anything here; point to `/obsidian-architect` for that.
 3. Parse the JSON output and split findings into categories
 4. Spawn parallel subagents to handle each category simultaneously:
    - **Wanted-notes agent**: the script reports `wanted_note` items - links to a note that does not exist yet. These are NOT errors: in a wiki-style vault you link a thing the moment you mention it, so wanted notes are a demand-ranked wishlist of pages worth writing, not breakage. Triage them with `uv run --directory "SKILL_ROOT" scripts/triage_links.py --path <vault> --limit N`, which sorts each into keep (a deliberate seed, leave it), create (referenced enough to deserve a real note now), or delete (junk or a typo - fix the link). Report-only by default; needs `ANTHROPIC_API_KEY`. Headless on purpose: it can run unattended or on a schedule. The goal is to triage the backlog, never to drive the count to zero.
@@ -44,3 +46,9 @@ Use the obsidian-second-brain skill. Execute `/obsidian-health`:
 **AI-first rule:** Every note created or updated by this command MUST follow `references/ai-first-rules.md` - `## For future agent` preamble, rich frontmatter (`type`, `date`, `tags`, `ai-first: true`, plus type-specific fields), recency markers per external claim, mandatory `[[wikilinks]]` for every person/project/concept referenced, sources preserved verbatim with URLs inline, and confidence levels where applicable. If that path does not resolve from your working directory, search upward for it; if you still cannot read it, say so before writing rather than producing a note that silently skips the rule. The vault is for future agent retrieval - not human reading.
 
 **Anti-fabrication:** Search exhaustively before claiming any note, person, or file is absent - false absence is the most common failure mode - and never invent facts, entities, or dates (mark unknowns as `TBD`). See the anti-fabrication and search-completeness hard rules in `references/ai-first-rules.md`.
+
+<!-- author-credit -->
+
+---
+
+From [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain), created by Eugeniu Ghelbur (AI Automation Engineer working on agent memory). Questions or consulting: [LinkedIn](https://www.linkedin.com/in/eugeniu-ghelbur/) or [e.ghelbur@gmail.com](mailto:e.ghelbur@gmail.com). More: [The AI Operator](https://theaioperator.io/?utm_source=github&utm_medium=file-credit) | [X](https://x.com/eugeniu_ghelbur) | [GitHub](https://github.com/eugeniughelbur). MIT license.

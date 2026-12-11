@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """Vault operations for the Obsidian Second Brain MCP server.
 
 Pure stdlib, no MCP dependency, so the logic is unit-testable on its own. The
@@ -21,9 +25,10 @@ import sys
 import unicodedata
 import urllib.request
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional
+from threading import Lock
+from typing import Any, Callable, Dict, List, Optional
 
 _VAULT_ENV = "OBSIDIAN_VAULT_PATH"
 
@@ -134,6 +139,23 @@ _STATUS_RE = re.compile(r"(?m)^status:\s*['\"]?([A-Za-z0-9_-]+)")
 # set only (both notes compete on the same query), so it stays O(results).
 _SUPERSEDES_RE = re.compile(r"(?m)^supersedes:\s*(.+)$")
 _WIKILINK_TARGET_RE = re.compile(r"\[\[([^\]|#]+)")
+# Typed-edge supersession (#408). A note states "I replace that one" either as
+# the legacy top-level `supersedes:` scalar or as a `relations:` block - and it
+# states "I was replaced" as `relations.superseded_by:`. The rerank read only the
+# scalar, so a note whose own frontmatter said it had been superseded kept
+# ranking above the note that replaced it, which is the exact stale-answer
+# failure the freshness policy exists to prevent. `vault_ops.py` ships standalone
+# inside the MCP server, so this parse is local instead of importing
+# scripts/link_graph.py; it reads the same shapes that graph parser does (block
+# style, list or inline array, plus the legacy scalars), so a note the health
+# lint accepts as a typed edge is a note the rerank honours.
+_EDGE_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
+# One relation type's array inside an inline `relations: {...}` mapping.
+_INLINE_EDGE_RE = r"(?:^|[{{,])\s*{key}:\s*\[(.*?)\](?=\s*[,}}]|\s*$)"
+# Frontmatter budget for the edge scan. Frontmatter precedes the body, so this
+# bounds the read without dropping a realistic `relations:` block; the body is
+# never scanned, which keeps a `superseded_by:` mentioned in prose inert.
+_EDGE_SCAN_CHARS = 4000
 _DATE_RE_FM = re.compile(r"(?m)^(?:updated|date):\s*['\"]?(\d{4})-(\d{2})-(\d{2})")
 _CURRENT_INTENT = {"current", "currently", "now", "today", "still", "latest", "actual"}
 _STATUS_FADE = float(os.environ.get("OBSIDIAN_SEARCH_STATUS_FADE") or "0.6")
@@ -155,26 +177,123 @@ def _note_age_days(text: str, md: Path) -> float:
         return 0.0
 
 
+def _link_stem(target: str) -> str:
+    """Lowercased note stem a wikilink target points at: the last path component
+    with only a literal `.md` removed. Titles are not paths, so `PurePosixPath.stem`
+    would cut `Pricing v2.1` to `pricing v2` and the link would never match the
+    note `Pricing v2.1.md` (the #93 class, fixed in vault_health.py)."""
+    name = target.strip().rsplit("/", 1)[-1]
+    if name.lower().endswith(".md"):
+        name = name[:-3]
+    return name.lower()
+
+
+def _supersession_edges(text: str) -> tuple[set, set]:
+    """Read a note's typed supersession claims out of its frontmatter.
+
+    Returns (supersedes, superseded_by), each a set of lowercased note stems a
+    wikilink points at. Only frontmatter is read, so a `superseded_by:` word in
+    the body is not a claim.
+
+    Both storage shapes are honoured because the vault accepts both: the legacy
+    top-level scalars (`supersedes: "[[A]]"`, `superseded_by: "[[B]]"`) and the
+    `relations:` block from Rule 6 in references/ai-first-rules.md, as either an
+    inline array or a list:
+
+        relations:
+          supersedes: ["[[Knowledge/ADR-006]]"]
+          superseded_by:
+            - "[[ADR-008]]"
+
+    A target counts by its note stem, the same key the rerank already compares
+    paths with, so a vault-relative path in the link resolves. A `relations:`
+    key outside the two supersession types produces an edge the freshness rerank
+    does not act on; the typed-edge lint still validates it."""
+    fm_lines, _, had_fm = _split_frontmatter(text[:_EDGE_SCAN_CHARS])
+    if not had_fm:
+        return set(), set()
+
+    def targets(raw: str) -> set:
+        return {_link_stem(t) for t in _WIKILINK_TARGET_RE.findall(raw) if t.strip()}
+
+    supersedes: set = set()
+    superseded_by: set = set()
+    sinks = {"supersedes": supersedes, "superseded_by": superseded_by}
+    key: Optional[str] = None          # the relation type currently collecting
+    for line in fm_lines:
+        if not line.strip():
+            continue
+        if line[:1] not in (" ", "\t"):
+            # A column-0 key ends any open block and may open a new one.
+            m = _EDGE_KEY_RE.match(line)
+            key = None
+            if not m:
+                continue
+            name, raw = m.group(1), m.group(2)
+            if name in sinks:
+                # Scalar or inline array; a bare key starts a list block whose
+                # items the indented branch below collects.
+                sinks[name] |= targets(raw)
+                key = None if raw.strip() else name
+            elif name == "relations" and raw.strip():
+                # Inline mapping: relations: {supersedes: ["[[A]]"], ...}
+                # The array ends at the `]` before a `,` or `}`, not at the
+                # first `]`, which would close the first wikilink and drop
+                # every target after it.
+                for subs in re.findall(_INLINE_EDGE_RE.format(key="supersedes"), raw):
+                    supersedes |= targets(subs)
+                for subs in re.findall(_INLINE_EDGE_RE.format(key="superseded_by"), raw):
+                    superseded_by |= targets(subs)
+            continue
+        body = line.strip()
+        if body.startswith("-"):
+            if key in sinks:
+                sinks[key] |= targets(body)
+            continue
+        m = _EDGE_KEY_RE.match(body)
+        if not m:
+            continue
+        key = m.group(1)               # a relation type inside `relations:`
+        if key in sinks:
+            sinks[key] |= targets(m.group(2))
+    return supersedes, superseded_by
+
+
 def _freshness_rerank(results, vault: Path, current_intent: bool):
     """Post-fusion re-rank: the semantic arm knows nothing about time or status,
     so fusion happily served a superseded note above the one that still holds for
     a "what is current now" query. Reads only the top results' frontmatter heads
     (cheap): stale-status notes step back always (their own metadata says they
     no longer hold); recency reorders only when the query asks about the
-    present. Rank-derived base scores keep this a reorder, never a rewrite."""
-    # Pass 1: read heads once; collect every note some OTHER candidate claims
-    # to supersede (by wikilink target stem, lowercased).
+    present. Rank-derived base scores keep this a reorder, never a rewrite.
+
+    Supersession is read from both ends (#408): the note that replaces another
+    fades its target even when the target's own status was never updated, and a
+    note whose own frontmatter says `relations.superseded_by` steps back for the
+    same reason a stale `status:` does."""
+    # Pass 1: read the frontmatter window once per candidate; collect every note
+    # some OTHER candidate claims to supersede (by wikilink target stem,
+    # lowercased), and every note that says another note replaced it.
     heads: list[str] = []
     superseded_targets: set = set()
+    self_superseded: set = set()
     for r in results:
         try:
-            head = (vault / r["path"]).read_text(encoding="utf-8-sig", errors="ignore")[:400]
+            text = (vault / r["path"]).read_text(
+                encoding="utf-8-sig", errors="ignore")[:_EDGE_SCAN_CHARS]
         except OSError:
-            head = ""
+            text = ""
+        head = text[:400]
         heads.append(head)
         for line in _SUPERSEDES_RE.findall(head):
             for target in _WIKILINK_TARGET_RE.findall(line):
-                superseded_targets.add(PurePosixPath(target.strip()).stem.lower())
+                superseded_targets.add(_link_stem(target))
+        if not text:
+            continue
+        supersedes, superseded_by = _supersession_edges(text)
+        superseded_targets |= supersedes
+        if superseded_by:
+            self_superseded.add(PurePosixPath(r["path"]).stem.lower())
 
     rescored = []
     for i, (r, head) in enumerate(zip(results, heads, strict=True)):
@@ -182,9 +301,14 @@ def _freshness_rerank(results, vault: Path, current_intent: bool):
         sm = _STATUS_RE.search(head)
         if sm and sm.group(1).lower() in _STALE_STATUSES:
             weight *= _STATUS_FADE
+        stem = PurePosixPath(r["path"]).stem.lower()
         # Reverse edge: a candidate that another candidate supersedes steps
         # back even when its own status was never updated.
-        if superseded_targets and PurePosixPath(r["path"]).stem.lower() in superseded_targets:
+        if superseded_targets and stem in superseded_targets:
+            weight *= _STATUS_FADE
+        # Own edge: `relations.superseded_by` is the note saying it no longer
+        # holds - the same admission `status: superseded` makes.
+        if stem in self_superseded:
             weight *= _STATUS_FADE
         if current_intent and head:
             weight *= _freshness_weight(_note_age_days(head, vault / r["path"]), True)
@@ -233,6 +357,8 @@ _EMBED_BACKEND = os.environ.get("OBSIDIAN_EMBED_BACKEND", "ollama").lower()
 _EMBED_URL = os.environ.get("OBSIDIAN_EMBED_URL", _OLLAMA_URL).rstrip("/")
 _EMBED_KEY = os.environ.get("OBSIDIAN_EMBED_KEY", "")
 _SEMANTIC_ENABLED = os.environ.get("OBSIDIAN_SEARCH_SEMANTIC", "1") != "0"
+_SEMANTIC_FALLBACK_WARNED = False
+_SEMANTIC_FALLBACK_LOCK = Lock()
 _RRF_K = 60
 _FUSE_DEPTH = 25  # how many from each ranking feed the fusion
 # Semantic votes count more than lexical ones in the fusion. Measured on the
@@ -255,6 +381,31 @@ _RRF_SEMANTIC_WEIGHT = float(os.environ.get("OBSIDIAN_RRF_SEMANTIC_WEIGHT") or "
 # default because no measured sweep has backed one, and the weight already
 # converges the fusion to pure-semantic quality on the case sets that were run.
 _FUSE_LEX_DEPTH = int(os.environ.get("OBSIDIAN_RRF_LEX_DEPTH") or "25")
+# How long one query embedding may take before search falls back to lexical.
+# The index build waits 120s with retries; a query waits this long with none,
+# so on a loaded machine or a cold model load an index that built fine can
+# still fail to fuse (#386). Raise it there rather than lose the semantic arm.
+# A value that is not a positive number keeps the default and says so, because
+# this is read at import: raising here would take the whole search down.
+def _query_timeout_from_env(default: float = 10.0) -> float:
+    raw = os.environ.get("OBSIDIAN_EMBED_QUERY_TIMEOUT")
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if 0.0 < value < float("inf"):
+        return value
+    print(
+        f"warning: OBSIDIAN_EMBED_QUERY_TIMEOUT={raw!r} is not a positive number "
+        f"of seconds; using {default:g}",
+        file=sys.stderr,
+    )
+    return default
+
+
+_EMBED_QUERY_TIMEOUT = _query_timeout_from_env()
 # The semantic index is built on demand and never invalidates itself, so a note
 # written after the last build is invisible to the semantic arm. On English
 # queries the lexical arm covers for that; on a query in another language it
@@ -299,7 +450,7 @@ _VALIDATION_EXEMPT_ROOT_FILES = {
 # This module used to answer it itself (#160, same root cause as #124) with a
 # second hand-rolled parser, which is how the toolkit ended up with six of them.
 # osb_env is deliberately stdlib-only for exactly this caller: the MCP server
-# runs under `uv run --no-project --with 'mcp<2'`, with no python-dotenv
+# runs under `uv run --no-project --with 'mcp>=2.3,<3'`, with no python-dotenv
 # installed, so it cannot use the research toolkit's loader.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import osb_env  # noqa: E402  (depends on the sys.path insert above)
@@ -380,7 +531,7 @@ def _embed_query(text: str, model: Optional[str] = None) -> Optional[List[float]
         url = f"{_EMBED_URL}/api/embeddings"
     req = urllib.request.Request(url, data=body, headers=headers if _EMBED_BACKEND == "openai"
                                 else {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=_EMBED_QUERY_TIMEOUT) as r:
         data = json.loads(r.read())
     if data.get("embedding"):
         return data["embedding"]
@@ -531,30 +682,52 @@ def _warn_if_index_stale(vault: Path, scanned: List[str], notes: Dict[str, Any])
 def _semantic_fuse(
     query: str, lexical: List[Dict[str, Any]], vault: Path, limit: int,
     enabled: Optional[bool] = None, scanned: Optional[List[str]] = None,
+    on_fallback: Optional[Callable[[str], None]] = None,
+    keep_scores: bool = False,
 ) -> Optional[List[Dict[str, Any]]]:
     """Fuse lexical results with local semantic ranking via RRF. Returns None (so the
     caller uses pure lexical) whenever semantic is unavailable or anything fails.
-    enabled overrides the env toggle for this call (None = follow the env)."""
-    if not (_SEMANTIC_ENABLED if enabled is None else enabled):
+    enabled overrides the env toggle for this call (None = follow the env).
+    keep_scores leaves the fused "score" on each result and adds "semantic_score",
+    the note's best-chunk cosine (None when the note is outside the semantic top)."""
+    active = _SEMANTIC_ENABLED if enabled is None else enabled
+    if not active:
+        if enabled is None:
+            _report_semantic_fallback("disabled by configuration", on_fallback, warn=False)
         return None
     index_path = vault / _SEMANTIC_INDEX_FILE
     if not index_path.exists():
+        _report_semantic_fallback("semantic index missing", on_fallback, warn=False)
         return None
     try:
         index = _load_index_cached(index_path)
         notes = index.get("notes") or {}
         if not notes:
+            _report_semantic_fallback("semantic index has no vectors", on_fallback)
             return None
         _warn_if_index_stale(vault, scanned or [], notes)
         # The query MUST be embedded with the model the index was built with -
         # vectors from different models live in different spaces (fix 16/24).
-        qvec = _embed_query(query, model=index.get("model") or _EMBED_MODEL)
+        try:
+            qvec = _embed_query(query, model=index.get("model") or _EMBED_MODEL)
+        except Exception as exc:
+            reason = getattr(exc, "reason", None)
+            timed_out = isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) \
+                or "timed out" in str(exc).lower()
+            _report_semantic_fallback(
+                "embedding timed out" if timed_out else f"semantic error ({type(exc).__name__})",
+                on_fallback,
+                warn=True,
+            )
+            return None
         if not qvec:
+            _report_semantic_fallback("query embedding unavailable", on_fallback, warn=True)
             return None
         # Normalize the query ONCE. It is invariant across the whole scoring
         # loop, and recomputing its norm per comparison was a third of the work.
         qunit = _unit(qvec)
         if not qunit:
+            _report_semantic_fallback("query embedding is invalid", on_fallback, warn=True)
             return None
         # Best-chunk scoring (fix 13/24): a note is as relevant as its most
         # relevant section, not the average of everything it contains.
@@ -572,6 +745,9 @@ def _semantic_fuse(
              for rel, n in notes.items() if n.get("_unit")),
             key=lambda r: r["score"], reverse=True,
         )[:_FUSE_DEPTH]
+        if not sem:
+            _report_semantic_fallback("semantic index has no usable vectors", on_fallback)
+            return None
         lex_rank = {r["path"]: i for i, r in enumerate(lexical[:min(_FUSE_DEPTH, _FUSE_LEX_DEPTH)])}
         sem_rank = {r["path"]: i for i, r in enumerate(sem)}
         snippet = {r["path"]: r.get("snippet", "") for r in lexical}
@@ -585,21 +761,64 @@ def _semantic_fuse(
             fused.append({"path": p, "title": title.get(p, p), "snippet": snippet.get(p, ""), "score": s})
         fused.sort(key=lambda r: r["score"], reverse=True)
         out = fused[:limit]
-        for r in out:
-            r.pop("score", None)
+        if keep_scores:
+            cosine = {r["path"]: r["score"] for r in sem}
+            for r in out:
+                r["score_kind"] = "fused"
+                r["semantic_score"] = cosine.get(r["path"])
+        else:
+            for r in out:
+                r.pop("score", None)
         return out
-    except Exception:
+    except Exception as exc:
+        reason = getattr(exc, "reason", None)
+        timed_out = isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) \
+            or "timed out" in str(exc).lower()
+        _report_semantic_fallback(
+            "embedding timed out" if timed_out else f"semantic error ({type(exc).__name__})",
+            on_fallback,
+            warn=False,
+        )
         return None  # any failure -> pure lexical, never break search
 
 
-def search(query: str, *, limit: int = 6, semantic: Optional[bool] = None) -> List[Dict[str, Any]]:
+def _report_semantic_fallback(
+    reason: str, callback: Optional[Callable[[str], None]], *, warn: bool = False
+) -> None:
+    """Report degraded search once per process and expose per-query eval telemetry."""
+    global _SEMANTIC_FALLBACK_WARNED
+    if callback is not None:
+        callback(reason)
+    if not warn:
+        return
+    with _SEMANTIC_FALLBACK_LOCK:
+        should_warn = not _SEMANTIC_FALLBACK_WARNED
+        _SEMANTIC_FALLBACK_WARNED = True
+    if should_warn:
+        print(
+            f"warning: semantic search fell back to lexical results ({reason})",
+            file=sys.stderr,
+        )
+
+
+def search(
+    query: str, *, limit: int = 6, semantic: Optional[bool] = None,
+    on_semantic_fallback: Optional[Callable[[str], None]] = None,
+    with_scores: bool = False,
+) -> List[Dict[str, Any]]:
     """Bounded keyword search over vault markdown, fused with local semantic search
     when an embedding index + Ollama are available (else pure lexical).
 
     semantic: force fusion on/off for this call. None (the default, what the MCP
     serves) follows OBSIDIAN_SEARCH_SEMANTIC. The eval harness passes False to get
     a genuinely pure lexical ranking - before this switch existed, "--mode lexical"
-    silently measured the fused blend under a false label (stress-test fix 10/24)."""
+    silently measured the fused blend under a false label (stress-test fix 10/24).
+
+    with_scores: keep each result's "score" and tag it with "score_kind":
+    "lexical" (raw term score) or "fused" (RRF score, plus "semantic_score", the
+    note's best-chunk cosine). Off by default, so the MCP output is unchanged.
+    The eval harness turns it on to judge no-answer cases against a threshold.
+    Ranking is identical either way."""
     vault = resolve_vault()
     terms = _query_terms(query)
     if not terms:
@@ -669,11 +888,24 @@ def search(query: str, *, limit: int = 6, semantic: Optional[bool] = None) -> Li
             file=sys.stderr,
         )
     scored.sort(key=lambda r: r["score"], reverse=True)
-    fused = _semantic_fuse(query, scored, vault, limit, enabled=semantic, scanned=seen)
+    if on_semantic_fallback is None:
+        fused = _semantic_fuse(
+            query, scored, vault, limit, enabled=semantic, scanned=seen,
+            keep_scores=with_scores,
+        )
+    else:
+        fused = _semantic_fuse(
+            query, scored, vault, limit, enabled=semantic, scanned=seen,
+            on_fallback=on_semantic_fallback, keep_scores=with_scores,
+        )
     if fused is not None:
         return _freshness_rerank(fused, vault, current_intent)
-    for r in scored:
-        r.pop("score", None)
+    if with_scores:
+        for r in scored[:limit]:
+            r["score_kind"] = "lexical"
+    else:
+        for r in scored:
+            r.pop("score", None)
     # The pure-lexical fallback gets the same freshness/supersession rerank -
     # it used to skip it entirely, so keyless installs never got the status
     # fade the comment above promises for the lexical arm.
@@ -809,6 +1041,37 @@ def _append_log_line(vault: Path, action: str, description: str) -> str:
     return "log.md"
 
 
+_SUMMARY_LIMIT = 140
+_LOG_TITLE_LIMIT = 80
+# The longest link a cut may keep whole. save_note names a note `Inbox/<date> - `
+# plus an 80-character slug, 103 characters with the brackets; a longer span
+# between `[[` and `]]` is pasted data such as `data = [[0,1,...,1499]]`.
+_WIKILINK_MAX = 120
+
+
+def _cut_outside_wikilinks(text: str, limit: int) -> str:
+    """`text` cut to about `limit` characters, never ending inside a wikilink. A
+    plain cut left lines ending in `... following [[2026-09-25 - leane-wor`, which
+    renders as literal brackets and makes link scanners pair it with the next
+    line's `]]`. A link the cut lands in is kept whole when it closes and is
+    link-sized; otherwise the text stops before it. The result is never longer
+    than `limit + _WIKILINK_MAX`."""
+    opened = text.rfind("[[", 0, limit + 1)
+    if opened == -1:
+        return text[:limit]
+    closes = text.find("]]", opened + 2)
+    if closes != -1 and closes + 2 <= limit:
+        return text[:limit]
+    if closes == -1 or closes + 2 - opened > _WIKILINK_MAX:
+        return text[:opened].rstrip()
+    return text[: closes + 2]
+
+
+def _summary_excerpt(content: str, limit: int = _SUMMARY_LIMIT) -> str:
+    """The note's first line, whitespace collapsed and cut for its index entry."""
+    return _cut_outside_wikilinks(re.sub(r"\s+", " ", content.split("\n", 1)[0]).strip(), limit)
+
+
 def _add_index_entry(vault: Path, rel: str, summary: str) -> str:
     """Append `- [[note]] - summary` under index.md's section for the note's folder
     (`## Inbox/`, `## wiki/entities/`, ...). Reports rather than guesses when the
@@ -895,6 +1158,41 @@ def _bookkeep(vault: Path, action: str, rel: str, description: str, *, summary: 
     return out
 
 
+_FM_KEY_START_RE = re.compile(r"^([A-Za-z0-9_-]+)[ \t]*:")
+
+
+def _leading_frontmatter(content: str):
+    """(frontmatter_lines, rest) when `content` opens with a `---` block, else (None, content).
+
+    #458: an agent that wants fields save_note has no argument for (`status`,
+    `sources`) passes a whole note, frontmatter included. save_note wrote its
+    own block in front of it, so the note had two blocks; only the first is
+    parsed as frontmatter, which lost the caller's fields. The block is found
+    the way validate_note finds it, so both agree on what counts as one.
+
+    Content can also open with a horizontal rule. So a block is merged only
+    when every non-blank line in it is YAML-shaped and the first is a key:
+    frontmatter is a mapping, so a rule around prose, bullets or an indented
+    line stays in the body. A rule around one `Key: value` line still merges;
+    without a YAML parser the two cannot be told apart.
+    """
+    if content.split("\n", 1)[0].rstrip() != "---":
+        return None, content
+    fm_lines, rest, had = _split_frontmatter(content)
+    if not had:
+        return None, content
+    lines = [line.rstrip("\r") for line in fm_lines]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    inner = [x for x in lines if x.strip()]
+    if not (inner and _FM_KEY_START_RE.match(inner[0])
+            and all(_YAML_LINE_RE.match(x) for x in inner)):
+        return None, content
+    return lines, rest.strip()
+
+
 def save_note(
     title: str,
     content: str,
@@ -904,7 +1202,13 @@ def save_note(
     path: Optional[str] = None,
     summary: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Write an AI-first note to Inbox or an explicit vault-relative path."""
+    """Write an AI-first note to Inbox or an explicit vault-relative path.
+
+    When `content` opens with its own frontmatter block, that block is merged
+    into the note's one block: every line the caller wrote is kept as written,
+    and only the keys it lacks (`type`, `date`, `tags`, `ai-first`, `source`)
+    are added from the arguments, so a caller's `type:` or `tags:` wins.
+    """
     vault = resolve_vault()
     title = (title or "").strip()
     content = (content or "").strip()
@@ -912,6 +1216,7 @@ def save_note(
         return {"error": "title and content are required"}
     note_type = (note_type or "note").strip() or "note"
     tags = [str(t) for t in (tags or [note_type])]
+    caller_fm, content = _leading_frontmatter(content)
 
     date = datetime.now().strftime("%Y-%m-%d")
     if path:
@@ -927,21 +1232,30 @@ def save_note(
         inbox = vault / _NOTES_DIR
         target = inbox / f"{date} - {_slug(title)}.md"
 
-    tag_block = "\n".join(f"  - {t}" for t in tags)
     try:
         note_body = _prepare_note_content(content, summary)
     except ValueError as exc:
         return {"error": str(exc)}
-    body = (
-        f"---\n"
-        f"type: {note_type}\n"
-        f"date: {date}\n"
-        f"tags:\n{tag_block}\n"
-        f"ai-first: true\n"
-        f"source: mcp\n"
-        f"---\n\n"
-        f"{note_body}"
-    )
+    defaults = {
+        "type": [f"type: {note_type}"],
+        "date": [f"date: {date}"],
+        "tags": ["tags:"] + [f"  - {t}" for t in tags],
+        "ai-first": ["ai-first: true"],
+        "source": ["source: mcp"],
+    }
+    present = {m.group(1) for line in (caller_fm or []) if (m := _FM_KEY_START_RE.match(line))}
+    fm_lines = list(caller_fm or []) + [
+        line for key, lines in defaults.items() if key not in present for line in lines
+    ]
+    frontmatter = "---\n" + "\n".join(fm_lines) + "\n---\n"
+    if caller_fm is not None:
+        # The index and log lines report the note as written, not the arguments.
+        fields = _fm_fields(frontmatter)
+        if isinstance(fields.get("type"), str) and fields["type"]:
+            note_type = fields["type"]
+        if isinstance(fields.get("tags"), list):
+            tags = fields["tags"]
+    body = f"{frontmatter}\n{note_body}"
     # B7: the filename is date + slug, so a second save with the same title on
     # the same day used to overwrite the first with no error and no backup.
     # Refuse and point at the tool that can actually edit an existing note.
@@ -961,10 +1275,13 @@ def save_note(
     _write_atomic(target, body)
     rel = target.relative_to(vault).as_posix()
     action = "save" if path else "capture"
-    first = re.sub(r"\s+", " ", content.split("\n", 1)[0]).strip()[:140]
+    first = _summary_excerpt(content)
     tag_note = f" (tags: {', '.join(tags)})" if tags else ""
     result: Dict[str, Any] = {"saved": rel}
-    result.update(_bookkeep(vault, action, rel, f"{title[:80]} -> [[{rel[:-3]}]]{tag_note}",
+    # The title can already end inside a link (capture_idea cuts it at 60). The
+    # filename drops the brackets, so only the log line needs the safe cut.
+    logged_title = _cut_outside_wikilinks(title, _LOG_TITLE_LIMIT)
+    result.update(_bookkeep(vault, action, rel, f"{logged_title} -> [[{rel[:-3]}]]{tag_note}".lstrip(),
                             summary=f"`type: {note_type}`, {action}d {datetime.now().strftime('%Y-%m-%d %H:%M')} through the MCP server. {first}"))
     return result
 
@@ -1181,12 +1498,45 @@ def move_note(source: str, destination: str) -> Dict[str, Any]:
     return result
 
 
+_REQUIRED_FM_KEYS = ("type", "date", "tags", "ai-first")
+_YAML_LINE_RE = re.compile(r"^(?:[A-Za-z0-9_-]+[ \t]*:|[ \t]+\S|-[ \t])")
+
+
+def _second_frontmatter_line(note_body: str) -> Optional[int]:
+    """1-based line in `note_body` where a second frontmatter block opens, or None.
+
+    #458: a note written with two blocks parses only the first, so the second
+    block's fields are silently lost. A block here is a `---` line, then only
+    YAML-shaped lines, then a `---` line, holding at least two of the required
+    keys, outside code fences. A horizontal rule around prose is never one.
+    """
+    lines = note_body.splitlines()
+    fence = ""
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip()
+        marker = re.match(r"^[ \t]*(```|~~~)", line)
+        if marker:
+            fence = "" if fence == marker.group(1) else (fence or marker.group(1))
+        elif not fence and line == "---":
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].rstrip() == "---"), None)
+            if end is not None:
+                inner = [x for x in lines[i + 1:end] if x.strip()]
+                keys = {m.group(1) for x in inner if (m := _FM_KEY_START_RE.match(x))}
+                if inner and all(_YAML_LINE_RE.match(x) for x in inner) and \
+                        len(keys & set(_REQUIRED_FM_KEYS)) >= 2:
+                    return i + 1
+        i += 1
+    return None
+
+
 def validate_note(rel: str) -> Dict[str, Any]:
     """Check a note against the AI-first rule and for unresolved wikilinks.
 
     Returns {path, ok, issues}. Issues cover missing frontmatter, missing
-    required keys (type/date/tags/ai-first), a missing or empty AI preamble,
-    and `[[wikilinks]]` whose target note does not exist in the vault.
+    required keys (type/date/tags/ai-first), a second frontmatter block in the
+    body, a missing or empty AI preamble, and `[[wikilinks]]` whose target note
+    does not exist in the vault.
     """
     vault = resolve_vault()
     rel = (rel or "").strip()
@@ -1216,9 +1566,16 @@ def validate_note(rel: str) -> Dict[str, Any]:
     fmtext = "\n".join(fm_lines)
     if not had_fm:
         issues.append("missing frontmatter block")
-    for key in ("type", "date", "tags", "ai-first"):
+    for key in _REQUIRED_FM_KEYS:
         if not re.search(rf"(?mi)^{key}:", fmtext):
             issues.append(f"missing frontmatter key: {key}")
+    second = _second_frontmatter_line(note_body)
+    if second is not None:
+        line = text[: len(text) - len(note_body)].count("\n") + second
+        issues.append(
+            f"second frontmatter block at line {line}; only the first block is "
+            "parsed, so merge its fields into it"
+        )
     preambles = list(_PREAMBLE_RE.finditer(note_body))
     if not preambles:
         issues.append(f"missing '## {_PREAMBLE_HEADING}' preamble")
@@ -1258,25 +1615,49 @@ def validate_note(rel: str) -> Dict[str, Any]:
 def backlinks(target: str) -> Dict[str, Any]:
     """Find every note that links to `target` via [[wikilink]].
 
-    `target` may be a note title/stem or a vault-relative path; both resolve to
-    the note's stem for matching (aliases `[[Note|alias]]` and folder-qualified
-    links `[[folder/Note]]` are handled).
+    `target` may be a note title/stem/alias or a vault-relative path (aliases
+    `[[Note|alias]]` and folder-qualified links `[[folder/Note]]` are handled).
+    A name that matches several notes returns candidates instead of guessing.
+    When the target is one of several notes sharing a stem, only links that
+    name its folder count, because a bare `[[Name]]` could mean any of them.
     """
     vault = resolve_vault()
     key = (target or "").strip()
     if not key:
         return {"error": "target is required"}
-    stem = _norm_link(Path(key).name if "/" in key or key.endswith(".md") else key)
+    idx = _note_name_index(vault)
+    hit, cands = _resolve_note_ref(idx, key)
+    if hit is None and len(cands) > 1:
+        return {"target": key, **_ambiguous_error(key, cands)}
+    if hit is not None:
+        stem = _norm_link(idx["paths"][hit])
+        shared = len(idx["names"].get(stem, ())) > 1
+    else:  # no live note: still report links to the wanted note, as before
+        stem = _norm_link(Path(key).name if "/" in key or key.endswith(".md") else key)
+        shared = False
+    full = _nfc(hit[:-3]).lower() if hit else ""
     refs: List[str] = []
     for i, md in enumerate(_iter_notes(vault)):
         if i >= _MAX_FILES_SCANNED:
             break
+        rel = md.relative_to(vault).as_posix()
+        if (rel == hit) if hit else (md.stem.lower() == stem):  # not the note itself
+            continue
         text = _read_safe(md, limit=_MAX_FILE_BYTES) or ""
-        if any(_norm_link(link) == stem for link in _wikilinks(text)):
-            rel = str(md.relative_to(vault))
-            if md.stem.lower() != stem:  # don't list the note itself
-                refs.append(rel)
-    return {"target": stem, "count": len(refs), "backlinks": sorted(refs)}
+        if shared:
+            found = any(_nfc(link.strip("/")).lower().removesuffix(".md") == full
+                        for link in _wikilinks(text))
+        else:
+            found = any(_norm_link(link) == stem for link in _wikilinks(text))
+        if found:
+            refs.append(rel)  # forward slashes on every OS, like the candidates
+    out: Dict[str, Any] = {"target": stem, "count": len(refs), "backlinks": sorted(refs)}
+    if shared:
+        out["note"] = (
+            "several notes share this name; only links that name the folder "
+            f"(like [[{hit[:-3]}]]) were counted"
+        )
+    return out
 
 
 def vault_health() -> Dict[str, Any]:
@@ -1344,8 +1725,15 @@ _EXCLUDED_SKILLS = {
 }
 
 
-def list_skills() -> List[Dict[str, Any]]:
-    """List the obsidian-second-brain commands exposable as skills (name + description)."""
+def list_skills(query: str = "") -> List[Dict[str, Any]]:
+    """List the obsidian-second-brain commands exposable as skills (name + description).
+
+    With a query, return only the skills whose name or description holds a query
+    word, best match first. A word matches the start of a word in the skill, so
+    "contradiction" finds "contradictions". A match in the name counts double.
+    A query word found in every skill (such as "obsidian", in most names) is
+    ignored, since it tells the skills apart no better than no word at all. A
+    query with no word left after that returns the full list."""
     cmds = _commands_dir()
     if cmds is None or not cmds.is_dir():
         return []
@@ -1361,6 +1749,54 @@ def list_skills() -> List[Dict[str, Any]]:
                 "description": meta.get("description", ""),
                 "category": meta.get("category", ""),
             }
+        )
+    terms = _query_terms(query or "")
+    if not terms:
+        return out
+    indexed = [(s, _skill_words(s["name"]), _skill_words(s["description"])) for s in out]
+    terms = [
+        t for t in terms
+        if not all(_word_hit(t, n) or _word_hit(t, d) for _, n, d in indexed)
+    ]
+    if not terms:
+        return out
+    scored = []
+    for skill, name_words, desc_words in indexed:
+        score = sum(
+            2 if _word_hit(t, name_words) else 1 if _word_hit(t, desc_words) else 0
+            for t in terms
+        )
+        if score:
+            scored.append((-score, skill["name"], skill))
+    scored.sort(key=lambda row: (row[0], row[1]))
+    return [skill for _, _, skill in scored]
+
+
+def _skill_words(text: str) -> set:
+    return {w for w in re.split(r"\W+", (text or "").lower()) if w}
+
+
+def _word_hit(term: str, words: set) -> bool:
+    return any(w.startswith(term) for w in words)
+
+
+def skills_listing(query: str = "") -> Dict[str, Any]:
+    """The obsidian_list_skills reply: every skill, or the ranked matches for a query."""
+    q = (query or "").strip()
+    everything = list_skills()
+    if not q:
+        return {"skills": everything}
+    matched = list_skills(q)
+    out: Dict[str, Any] = {
+        "query": q,
+        "matched": len(matched),
+        "total": len(everything),
+        "skills": matched,
+    }
+    if not matched:
+        out["hint"] = (
+            "No skill matched. Try other words, or call obsidian_list_skills "
+            f"with no query to see all {len(everything)}."
         )
     return out
 
@@ -1669,3 +2105,606 @@ def _apply_fields(fm_lines: List[str], fields: Dict[str, str]) -> List[str]:
     for k, v in remaining.items():
         lines.append(f"{k}: {v}")
     return lines
+
+
+# ---------------------------------------------------------------------------
+# Structured query, batch read, link path
+# ---------------------------------------------------------------------------
+
+_QUERY_DEFAULT_LIMIT = 20
+_QUERY_MAX_LIMIT = 100
+_QUERY_HEAD_CHARS = 16_000
+_QUERY_SORTS = ("updated", "date", "title")
+_FM_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+):[ \t]*(.*?)\s*$")
+_ISO_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _fm_unquote(value: str) -> str:
+    v = value.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        v = v[1:-1]
+    return v.strip()
+
+
+def _fm_fields(text: str) -> Dict[str, Any]:
+    """Parse top-level frontmatter into {key: str | list[str]} without PyYAML.
+
+    Scalars stay strings, inline lists and block lists become lists, nested
+    mappings are skipped. Enough for filtering; never used to rewrite a note."""
+    fm_lines, _, had = _split_frontmatter(text)
+    out: Dict[str, Any] = {}
+    if not had:
+        return out
+    i = 0
+    while i < len(fm_lines):
+        m = _FM_KEY_RE.match(fm_lines[i])
+        i += 1
+        if not m:
+            continue
+        key, raw = m.group(1), m.group(2)
+        if not raw:
+            items: List[str] = []
+            while i < len(fm_lines):
+                item = re.match(r"^[ \t]*-[ \t]+(.+?)\s*$", fm_lines[i])
+                if not item:
+                    break
+                items.append(_fm_unquote(item.group(1)))
+                i += 1
+            if items:
+                out[key] = items
+            continue
+        if raw.startswith("[") and raw.endswith("]") and not raw.startswith("[["):
+            out[key] = [_fm_unquote(p) for p in raw[1:-1].split(",") if p.strip()]
+        else:
+            out[key] = _fm_unquote(raw)
+    return out
+
+
+def _fm_norm(value: Any) -> str:
+    """Comparable form of a scalar: unquoted, [[link]] unwrapped, NFC, lowercase."""
+    v = _fm_unquote(str(value))
+    if v.startswith("[[") and v.endswith("]]"):
+        v = v[2:-2].split("|", 1)[0].split("#", 1)[0]
+    return _nfc(v.strip()).lower()
+
+
+def _fm_day(value: Any) -> str:
+    """The YYYY-MM-DD at the start of a frontmatter value, or ''."""
+    if not isinstance(value, str):
+        return ""
+    m = _ISO_DAY_RE.match(value.strip())
+    return m.group(0) if m else ""
+
+
+def _check_day(name: str, value: Optional[str]) -> Optional[str]:
+    """Return the normalized YYYY-MM-DD, '' when unset. Raises ValueError if bad."""
+    if value is None or not str(value).strip():
+        return ""
+    day = _fm_day(str(value))
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError(f"{name} must be an ISO date like 2026-12-01") from None
+    return day
+
+
+def query_notes(
+    *,
+    type: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    status: Optional[str] = None,
+    fields: Optional[Dict[str, str]] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    changed_since: Optional[str] = None,
+    folder: Optional[str] = None,
+    sort: str = "updated",
+    limit: int = _QUERY_DEFAULT_LIMIT,
+    include_faded: bool = False,
+) -> Dict[str, Any]:
+    """Filter notes by frontmatter. Same skip set and file cap as search."""
+    vault = resolve_vault()
+    try:
+        d_from = _check_day("date_from", date_from)
+        d_to = _check_day("date_to", date_to)
+        d_changed = _check_day("changed_since", changed_since)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if sort not in _QUERY_SORTS:
+        return {"error": f"sort must be one of: {', '.join(_QUERY_SORTS)}"}
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        return {"error": "limit must be an integer"}
+    limit = max(1, min(limit, _QUERY_MAX_LIMIT))
+    if fields is not None and not isinstance(fields, dict):
+        return {"error": "fields must be an object of field: value"}
+    if tags is not None and not isinstance(tags, list):
+        return {"error": "tags must be a list"}
+
+    want_type = _fm_norm(type) if type else ""
+    want_status = _fm_norm(status) if status else ""
+    want_tags = {_fm_norm(t).lstrip("#") for t in (tags or []) if str(t).strip()}
+    want_fields = {str(k): _fm_norm(v) for k, v in (fields or {}).items()}
+    prefix = (folder or "").strip().replace("\\", "/").strip("/")
+    prefix = _nfc(prefix).lower()
+
+    rows: List[Dict[str, Any]] = []
+    for i, md in enumerate(_iter_notes(vault)):
+        if i >= _MAX_FILES_SCANNED:
+            break
+        rel = md.relative_to(vault).as_posix()
+        if prefix:
+            low = _nfc(rel).lower()
+            if not (low == prefix or low.startswith(prefix + "/")):
+                continue
+        if _resolve_in_vault(vault, rel) is None:
+            continue  # a symlink pointing outside the vault
+        text = _read_safe(md, limit=_QUERY_HEAD_CHARS)
+        if text is None:
+            continue
+        fm = _fm_fields(text)
+        note_type = fm.get("type") if isinstance(fm.get("type"), str) else ""
+        note_status = fm.get("status") if isinstance(fm.get("status"), str) else ""
+        if want_type and _fm_norm(note_type) != want_type:
+            continue
+        if want_status:
+            if _fm_norm(note_status) != want_status:
+                continue
+        elif not include_faded and _fm_norm(note_status) in _STALE_STATUSES:
+            continue
+        raw_tags = fm.get("tags", [])
+        note_tags = [raw_tags] if isinstance(raw_tags, str) and raw_tags else list(raw_tags)
+        if want_tags and not want_tags <= {_fm_norm(t).lstrip("#") for t in note_tags}:
+            continue
+        ok = True
+        for key, want in want_fields.items():
+            have = fm.get(key)
+            if have is None:
+                ok = False
+            elif isinstance(have, list):
+                ok = want in {_fm_norm(h) for h in have}
+            else:
+                ok = _fm_norm(have) == want
+            if not ok:
+                break
+        if not ok:
+            continue
+        day = _fm_day(fm.get("date"))
+        if d_from or d_to:
+            if not day or (d_from and day < d_from) or (d_to and day > d_to):
+                continue
+        updated = _fm_day(fm.get("updated"))
+        held = updated or day
+        if not held:
+            try:
+                held = datetime.fromtimestamp(md.stat().st_mtime).strftime("%Y-%m-%d")
+            except OSError:
+                held = ""
+        if d_changed and (not held or held < d_changed):
+            continue
+        rows.append({
+            "path": rel,
+            "title": md.stem,
+            "type": note_type or None,
+            "date": day or None,
+            "updated": updated or None,
+            "status": note_status or None,
+            "tags": note_tags,
+            "_held": held,
+        })
+
+    if sort == "title":
+        rows.sort(key=lambda r: (r["title"].lower(), r["path"]))
+    else:
+        field = "_held" if sort == "updated" else "date"
+        rows.sort(key=lambda r: r["path"])
+        rows.sort(key=lambda r: r[field] or "", reverse=True)
+    total = len(rows)
+    out_rows = [{k: v for k, v in r.items() if k != "_held"} for r in rows[:limit]]
+    return {
+        "total": total,
+        "returned": len(out_rows),
+        "truncated": total > len(out_rows),
+        "results": out_rows,
+    }
+
+
+_BATCH_MAX_PATHS = 20
+_BATCH_NOTE_CHARS = 8_000
+_BATCH_TOTAL_CHARS = 60_000
+
+
+def read_notes(paths: List[str]) -> Dict[str, Any]:
+    """Read several notes in one call, each through read_note (same confinement).
+
+    One bad path reports its own error and never fails the batch. Each note is
+    cut at _BATCH_NOTE_CHARS and the whole call at _BATCH_TOTAL_CHARS; a cut
+    note carries `truncated` and `next_offset` for obsidian_read_note."""
+    if not isinstance(paths, list) or not paths:
+        return {"error": "paths must be a non-empty list"}
+    if len(paths) > _BATCH_MAX_PATHS:
+        return {"error": f"at most {_BATCH_MAX_PATHS} paths per call, got {len(paths)}"}
+    remaining = _BATCH_TOTAL_CHARS
+    notes: List[Dict[str, Any]] = []
+    skipped = 0
+    for p in paths:
+        if not isinstance(p, str):
+            notes.append({"path": str(p), "error": "path must be a string"})
+            continue
+        if remaining < 1:
+            notes.append({"path": p, "skipped": "total character cap reached"})
+            skipped += 1
+            continue
+        res = read_note(p, offset=0, limit=min(_BATCH_NOTE_CHARS, remaining))
+        if "error" in res:
+            notes.append({"path": p, "error": res["error"]})
+            continue
+        remaining -= len(res["content"])
+        notes.append({
+            "path": res["path"],
+            "content": res["content"],
+            "total_chars": res["total_chars"],
+            "truncated": res["truncated"],
+            "next_offset": res["next_offset"],
+        })
+    return {
+        "notes": notes,
+        "truncated": any(n.get("truncated") for n in notes) or skipped > 0,
+        "total_char_cap": _BATCH_TOTAL_CHARS,
+    }
+
+
+_PATH_DEFAULT_HOPS = 6
+_PATH_MAX_HOPS = 20
+_GRAPH_CACHE: Dict[str, Any] = {}
+_GRAPH_LOCK = Lock()
+
+
+def _vault_stamp(vault: Path) -> tuple:
+    """Cheap change detector: note count, newest mtime, sum of mtimes."""
+    n = newest = total = 0
+    for md in vault.rglob("*.md"):
+        parts = md.relative_to(vault).parts
+        if any(p.lower() in _SKIP_DIRS or p.lower().endswith("templates") for p in parts):
+            continue
+        try:
+            ns = md.stat().st_mtime_ns
+        except OSError:
+            continue
+        n += 1
+        total += ns
+        newest = max(newest, ns)
+    return (n, newest, total)
+
+
+def _link_index(vault: Path) -> Dict[str, Any]:
+    """Adjacency + name index for the vault, rebuilt only when the stamp moves."""
+    import link_graph  # scripts/ is on sys.path via osb_env above
+
+    key = str(vault)
+    stamp = _vault_stamp(vault)
+    with _GRAPH_LOCK:
+        hit = _GRAPH_CACHE.get(key)
+        if hit and hit["stamp"] == stamp:
+            return hit
+    graph = link_graph.build_graph(vault)
+    paths = {n["path"]: n["title"] for n in graph["nodes"]}
+    names: Dict[str, set] = {}
+    for rel, title in paths.items():
+        names.setdefault(_norm_link(title), set()).add(rel)
+        head = _read_safe(vault / rel, limit=8_000) or ""
+        for alias in _frontmatter_aliases(head):
+            names.setdefault(_norm_link(alias), set()).add(rel)
+    links: Dict[tuple, bool] = {}
+    adj: Dict[str, set] = {rel: set() for rel in paths}
+    for e in graph["edges"]:
+        links[(e["from"], e["to"])] = True
+        adj[e["from"]].add(e["to"])
+        adj[e["to"]].add(e["from"])
+    typed: Dict[tuple, List[Dict[str, str]]] = {}
+    for e in graph["typed_edges"]:
+        typed.setdefault(tuple(sorted((e["from"], e["to"]))), []).append(
+            {"type": e["type"], "from": e["from"], "to": e["to"]}
+        )
+        adj[e["from"]].add(e["to"])
+        adj[e["to"]].add(e["from"])
+        links.setdefault((e["from"], e["to"]), True)
+    entry = {
+        "stamp": stamp, "paths": paths, "names": names,
+        "adj": {k: sorted(v) for k, v in adj.items()}, "links": links, "typed": typed,
+    }
+    with _GRAPH_LOCK:
+        _GRAPH_CACHE.clear()
+        _GRAPH_CACHE[key] = entry
+    return entry
+
+
+def _resolve_note_ref(idx: Dict[str, Any], ref: str) -> tuple:
+    """Return (path, None) for one match, (None, [candidates]) otherwise.
+
+    An exact vault-relative path always wins over a title or alias match. The
+    matcher itself lives in scripts/link_graph.py, shared with its --scope."""
+    import link_graph  # scripts/ is on sys.path via osb_env above
+
+    return link_graph.resolve_note_ref(idx["paths"], idx["names"], ref, _norm_link)
+
+
+def _ambiguous_error(ref: str, candidates: List[str]) -> Dict[str, Any]:
+    """Shared answer when a name matches several notes: list, never pick.
+
+    No tool that returns this has read or written anything."""
+    import link_graph
+
+    shown, total = link_graph.cap_candidates(candidates)
+    return {
+        "ambiguous": True,
+        "candidates": shown,
+        "candidate_count": total,
+        "error": (
+            f"'{ref}' matches {total} notes; nothing was read or changed. "
+            "Retry with one exact vault-relative path from candidates"
+        ),
+    }
+
+
+def _note_name_index(vault: Path) -> Dict[str, Any]:
+    """Live-note index in the shape _resolve_note_ref expects: title and alias
+    to paths. Same skip set and file cap as search, so `_export/`, `.trash/`
+    and the other skipped folders never count as candidates."""
+    paths: Dict[str, str] = {}
+    names: Dict[str, set] = {}
+    for i, md in enumerate(_iter_notes(vault)):
+        if i >= _MAX_FILES_SCANNED:
+            break
+        rel = md.relative_to(vault).as_posix()
+        paths[rel] = md.stem
+        names.setdefault(_norm_link(md.stem), set()).add(rel)
+        head = _read_safe(md, limit=8_000) or ""
+        for alias in _frontmatter_aliases(head):
+            names.setdefault(_norm_link(alias), set()).add(rel)
+    return {"paths": paths, "names": names}
+
+
+def link_path(source: str, target: str, max_hops: int = _PATH_DEFAULT_HOPS) -> Dict[str, Any]:
+    """Shortest chain of links between two notes, with each hop's real direction."""
+    vault = resolve_vault()
+    if not (source or "").strip() or not (target or "").strip():
+        return {"error": "source and target are required"}
+    if not isinstance(max_hops, int) or isinstance(max_hops, bool):
+        return {"error": "max_hops must be an integer"}
+    max_hops = max(1, min(max_hops, _PATH_MAX_HOPS))
+    idx = _link_index(vault)
+    ends = []
+    for label, ref in (("source", source), ("target", target)):
+        hit, cands = _resolve_note_ref(idx, ref)
+        if hit is None:
+            if not cands:
+                return {"found": False, "error": f"{label} not found: {ref}"}
+            import link_graph
+
+            shown, total = link_graph.cap_candidates(cands)
+            out = {
+                "found": False,
+                "ambiguous": label,
+                "message": f"{label} '{ref}' matches {total} notes; pass a vault-relative path",
+                "candidates": shown,
+            }
+            if total > len(shown):
+                out["candidate_count"] = total
+            return out
+        ends.append(hit)
+    src, dst = ends
+    prev: Dict[str, Optional[str]] = {src: None}
+    frontier = [src]
+    depth = 0
+    while frontier and dst not in prev and depth < max_hops:
+        depth += 1
+        nxt: List[str] = []
+        for node in frontier:
+            for nb in idx["adj"].get(node, []):
+                if nb not in prev:
+                    prev[nb] = node
+                    nxt.append(nb)
+        frontier = nxt
+    if dst not in prev:
+        return {
+            "found": False,
+            "from": src,
+            "to": dst,
+            "message": f"no chain of links between these notes within {max_hops} hops",
+        }
+    chain = [dst]
+    while prev[chain[-1]] is not None:
+        chain.append(prev[chain[-1]])
+    chain.reverse()
+    steps = []
+    for a, b in zip(chain, chain[1:]):
+        fwd = (a, b) in idx["links"]
+        back = (b, a) in idx["links"]
+        steps.append({
+            "from": a,
+            "to": b,
+            "direction": "both" if fwd and back else ("forward" if fwd else "backward"),
+            "relations": idx["typed"].get(tuple(sorted((a, b))), []),
+        })
+    return {
+        "found": True,
+        "hops": len(steps),
+        "from": src,
+        "to": dst,
+        "path": [{"path": p, "title": idx["paths"][p]} for p in chain],
+        "steps": steps,
+        "direction_key": "forward: `from` links to `to`; backward: `to` links to `from`",
+    }
+
+
+_NEIGHBORS_DEFAULT_LIMIT = 50
+_NEIGHBORS_MAX_LIMIT = 200
+
+
+def _link_resolves(vault: Path, idx: Dict[str, Any], link: str) -> bool:
+    """True when a raw wikilink target names a live note, alias, file or folder.
+
+    Mirrors how the cached graph resolves a link (full path first, then the
+    bare name), plus the graph's rule that a link to a real attachment or
+    folder is not a broken note link."""
+    body = link.split("|", 1)[0].split("#", 1)[0].strip().rstrip("\\").strip("/")
+    if body.lower().endswith(".md"):
+        body = body[:-3]
+    if not body:
+        return True
+    if "/" in body:
+        low = _nfc(body).lower()
+        if any(_nfc(p[:-3]).lower() == low for p in idx["paths"]):
+            return True
+    if idx["names"].get(_norm_link(body)):
+        return True
+    return (vault / body).exists() or (vault / (body + ".md")).exists()
+
+
+def _names_folder_of(text: str, hit: str) -> bool:
+    """True when a note's text links to `hit` with its folder in the link."""
+    full = _nfc(hit[:-3]).lower()
+    return any(_nfc(link.strip("/")).lower().removesuffix(".md") == full
+               for link in _wikilinks(text))
+
+
+def neighbors(note: str, limit: int = _NEIGHBORS_DEFAULT_LIMIT) -> Dict[str, Any]:
+    """Everything directly linked to one note, read-only.
+
+    Uses the cached link graph of obsidian_path. Several notes sharing a stem
+    follow the backlinks rule: only folder-qualified links count as incoming.
+    """
+    vault = resolve_vault()
+    ref = (note or "").strip()
+    if not ref:
+        return {"error": "note is required"}
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        return {"error": "limit must be an integer"}
+    limit = max(1, min(limit, _NEIGHBORS_MAX_LIMIT))
+    idx = _link_index(vault)
+    hit, cands = _resolve_note_ref(idx, ref)
+    if hit is None:
+        if len(cands) > 1:
+            return {"note": ref, **_ambiguous_error(ref, cands)}
+        return {"error": f"note not found: {ref}"}
+
+    stem = _norm_link(idx["paths"][hit])
+    shared = sum(1 for t in idx["paths"].values() if _norm_link(t) == stem) > 1
+
+    def _counts(src: str) -> bool:
+        # With a shared stem a bare [[Name]] could mean any twin, so the
+        # source must name this note's folder. Same rule as backlinks().
+        if not shared:
+            return True
+        return _names_folder_of(_read_safe(vault / src, limit=_MAX_FILE_BYTES) or "", hit)
+
+    outgoing = sorted(b for (a, b) in idx["links"] if a == hit and b != hit)
+    incoming = sorted(a for (a, b) in idx["links"] if b == hit and a != hit and _counts(a))
+    typed = []
+    for pair in idx["typed"].values():
+        for e in pair:
+            if e["from"] == hit and e["to"] != hit:
+                typed.append({"path": e["to"], "type": e["type"], "direction": "out"})
+            elif e["to"] == hit and e["from"] != hit and _counts(e["from"]):
+                typed.append({"path": e["from"], "type": e["type"], "direction": "in"})
+    typed.sort(key=lambda t: (t["direction"] != "out", t["path"], t["type"]))
+
+    text = _read_safe(vault / hit, limit=_MAX_FILE_BYTES) or ""
+    dangling: List[str] = []
+    for link in _wikilinks(text):
+        name = link.split("|", 1)[0].strip()
+        if name and name not in dangling and not _link_resolves(vault, idx, name):
+            dangling.append(name)
+    dangling.sort()
+
+    out: Dict[str, Any] = {
+        "note": hit,
+        "outgoing": outgoing[:limit],
+        "dangling": dangling[:limit],
+        "incoming": incoming[:limit],
+        "typed": typed[:limit],
+        "counts": {
+            "outgoing": len(outgoing), "dangling": len(dangling),
+            "incoming": len(incoming), "typed": len(typed),
+        },
+        "limit": limit,
+        "truncated": any(n > limit for n in (len(outgoing), len(dangling),
+                                             len(incoming), len(typed))),
+    }
+    if shared:
+        out["note_shared_name"] = (
+            "several notes share this name; only links that name the folder "
+            f"(like [[{hit[:-3]}]]) were counted as incoming"
+        )
+    return out
+
+
+_DAILY_NOTE_CHARS = 8_000
+_DAILY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_OBSIDIAN_STYLE_DIRS = ("people", "projects", "ideas", "knowledge", "companies")
+
+
+def _today():
+    """Local calendar date. One seam so tests can freeze the clock."""
+    return datetime.now().date()
+
+
+def _daily_folder(vault: Path) -> str:
+    """Daily folder per references/folder-map.md, as a vault-relative path.
+
+    Order: a Daily row in the vault's _CLAUDE.md folder map, then whichever
+    of wiki/daily or Daily exists, then Obsidian-style when the vault has
+    Obsidian-style folders and no wiki/, else the wiki-style default."""
+    claude = _read_safe(vault / "_CLAUDE.md", limit=200_000) or ""
+    for line in claude.splitlines():
+        cells = line.split("|")
+        if len(cells) >= 3 and "daily" in cells[1].lower():
+            m = re.search(r"`([^`]+?)/?`", cells[2])
+            if m and ".." not in m.group(1) and not m.group(1).startswith(("/", "~")):
+                return m.group(1).strip("/")
+    try:
+        top = {p.name.lower(): p.name for p in vault.iterdir() if p.is_dir()}
+    except OSError:
+        top = {}
+    wiki = vault / top["wiki"] if "wiki" in top else None
+    if wiki is not None:
+        for p in wiki.iterdir() if wiki.is_dir() else ():
+            if p.is_dir() and p.name.lower() == "daily":
+                return f"{top['wiki']}/{p.name}"
+    if "daily" in top:
+        return top["daily"]
+    if "wiki" not in top and any(n in top for n in _OBSIDIAN_STYLE_DIRS):
+        return "Daily"
+    return "wiki/daily"
+
+
+def daily_note(date: str = "") -> Dict[str, Any]:
+    """Read one day's daily note. Never creates or changes anything."""
+    vault = resolve_vault()
+    word = (date or "").strip().lower()
+    today = _today()
+    if word in ("", "today"):
+        day = today
+    elif word == "yesterday":
+        day = today - timedelta(days=1)
+    elif _DAILY_DATE_RE.fullmatch(word):
+        try:
+            day = datetime.strptime(word, "%Y-%m-%d").date()
+        except ValueError:
+            return {"error": f"not a real date: {date!r}. Use YYYY-MM-DD"}
+    else:
+        return {"error": f"bad date {date!r}. Use today, yesterday or YYYY-MM-DD"}
+    iso = day.isoformat()
+    rel = f"{_daily_folder(vault)}/{iso}.md"
+    text = _read_safe(vault / rel, limit=4_000_000)
+    if text is None:
+        return {
+            "date": iso, "path": rel, "exists": False,
+            "hint": "No daily note for this day yet. Run /obsidian-daily to create it.",
+        }
+    return {
+        "date": iso, "path": rel, "exists": True,
+        "content": text[:_DAILY_NOTE_CHARS],
+        "truncated": len(text) > _DAILY_NOTE_CHARS,
+        "total_chars": len(text),
+    }

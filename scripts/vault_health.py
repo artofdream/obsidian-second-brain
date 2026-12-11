@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """
 vault_health.py - Obsidian Second Brain Health Check
 
@@ -703,6 +707,9 @@ def check_stale_tasks(notes: dict) -> list:
     issues = []
     for rel, note in notes.items():
         if "task" not in note["frontmatter"].lower() and "kanban" not in note["content"][:200].lower():
+            continue
+        # A finished task is not stale, however old its due date.
+        if re.search(r"(?mi)^status:\s*[\"']?(done|cancelled|completed)[\"']?\s*(#.*)?$", note["frontmatter"]):
             continue
         if note["due"]:
             try:

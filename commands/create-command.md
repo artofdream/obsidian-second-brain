@@ -5,6 +5,7 @@ triggers_en: ["create command", "new command", "add a command", "scaffold a comm
 triggers_de: ["erstelle einen Befehl", "neuer Befehl", "Befehl hinzufügen", "Befehl-Gerüst erstellen"]
 triggers_es: ["crea un comando", "nuevo comando", "añade un comando", "hazme un comando nuevo", "arma un comando"]
 triggers_pt: ["crie um comando", "novo comando", "adicione um comando", "gere um comando"]
+triggers_ru: ["создай новую команду", "добавь команду", "хочу свою команду", "сделай заготовку команды"]
 triggers_zh: ["创建一个新命令", "新增 Obsidian 命令", "帮我写个命令", "生成命令模板"]
 ---
 
@@ -105,7 +106,7 @@ If `yes`: the generated command body MUST end with the AI-first rule footer (see
 Ask via the AskUserQuestion tool (multi-select):
 
 > "Does this command call any external APIs?"
-> - Perplexity Sonar (web research)
+> - Perplexity Agent API (web research)
 > - xAI Grok (X posts, x_search tool)
 > - YouTube Data API
 > - Other (free text)
@@ -169,3 +170,9 @@ If the new command writes to the vault and the user has the validate-ai-first ho
 **Note for future agent:** This is a command that creates commands. Do not run it recursively on itself. Do not rewrite this file when invoked - write a NEW `commands/<name>.md` based on the interview.
 
 **Anti-fabrication:** Search exhaustively before claiming any note, person, or file is absent - false absence is the most common failure mode - and never invent facts, entities, or dates (mark unknowns as `TBD`). See the anti-fabrication and search-completeness hard rules in `references/ai-first-rules.md`.
+
+<!-- author-credit -->
+
+---
+
+From [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain), created by Eugeniu Ghelbur (AI Automation Engineer working on agent memory). Questions or consulting: [LinkedIn](https://www.linkedin.com/in/eugeniu-ghelbur/) or [e.ghelbur@gmail.com](mailto:e.ghelbur@gmail.com). More: [The AI Operator](https://theaioperator.io/?utm_source=github&utm_medium=file-credit) | [X](https://x.com/eugeniu_ghelbur) | [GitHub](https://github.com/eugeniughelbur). MIT license.

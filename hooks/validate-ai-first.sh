@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 # =============================================================================
 # validate-ai-first.sh - Enforce the AI-first vault rule on Write/Edit
 # =============================================================================
 # Fires as a Claude Code PostToolUse hook after Write/Edit (terminal) or
-# create_file (VS Code extension). Inspects the written file and warns if it
-# does not follow the AI-first rule defined in references/ai-first-rules.md.
+# create_file (VS Code extension), as a Codex PostToolUse hook after
+# apply_patch (scripts/setup_codex_hooks.py), and as a Cursor postToolUse hook
+# after Write (the plugin's hooks.json through Cursor's Third-Party Imports, or
+# scripts/setup_cursor_hooks.py; Cursor sends every write and edit as tool_name
+# Write with an absolute tool_input.file_path, read below as is).
+# Inspects the written file and warns if it does not follow the AI-first rule
+# defined in references/ai-first-rules.md.
 #
 # This is the write-time enforcement primitive: the vault stays AI-first
 # because every write is checked, not because future agent remembers all
@@ -27,6 +36,11 @@
 #      struck through with no error anywhere, so an agent never learns it
 #      wrote one (#221). Rules: letters, digits, `_`, `-`, `/` only; no
 #      spaces or dots; at least one character that is not a digit.
+#   8. Opt-in (AI_FIRST_ENABLE_CHECKS=8): `status:` matches the documented
+#      enum on core status-bearing types (`project`, `task`, `tool`, `idea`,
+#      `adr`, `conflict`), so synonyms like `status: paused` do not silently
+#      drop notes from Bases views. Off by default: real vaults carry custom
+#      statuses.
 #
 # Scope:
 #   - Only inspects files inside OBSIDIAN_VAULT_PATH (env var)
@@ -39,10 +53,23 @@
 #   - Skips any file not ending in .md
 #   - AI_FIRST_SKIP_CHECKS (env or the toolkit .env) turns individual checks
 #     off for a vault, comma-separated: AI_FIRST_SKIP_CHECKS=5
+#   - AI_FIRST_ENABLE_CHECKS (env or the toolkit .env) turns opt-in checks
+#     on for a vault, comma-separated: AI_FIRST_ENABLE_CHECKS=8
 #
 # Exit codes:
 #   0 = pass (silent), or warn via JSON on stdout (write is NOT reverted)
 # =============================================================================
+
+# In strict CLI mode (OBSIDIAN_CHECK_NOTES_STRICT=1, set by scripts/check_notes.py),
+# missing dependencies or setup errors must exit 2 instead of silently passing.
+strict_abort() {
+  local msg="$1"
+  if [[ "${OBSIDIAN_CHECK_NOTES_STRICT:-0}" == "1" ]]; then
+    printf 'AI-first hook: %s\n' "$msg" >&2
+    exit 2
+  fi
+  exit 0
+}
 
 # Warn via Claude Code hook JSON (systemMessage + additionalContext). stderr
 # is mirrored for logs; exit 0 so the host parses stdout.
@@ -57,7 +84,7 @@ emit_ai_first_warning() {
       hookEventName: "PostToolUse",
       additionalContext: $msg
     }
-  }'
+  }' || strict_abort "jq failed to encode warning JSON."
   exit 0
 }
 
@@ -72,6 +99,15 @@ emit_ai_first_warning() {
 # are configured in one place.
 check_enabled() {
   [[ "$SKIP_CHECKS" != *",$1,"* ]]
+}
+
+# ── Per-vault opt-in ─────────────────────────────────────────────────────────
+# AI_FIRST_ENABLE_CHECKS is the mirror image: a comma-separated list of checks
+# that stay off until a vault asks for them, e.g. AI_FIRST_ENABLE_CHECKS=8.
+# A check that assumes one vault's conventions would fire on every other
+# vault's ordinary notes, so it ships off. Read from the same two places.
+check_opted_in() {
+  [[ "$ENABLE_CHECKS" == *",$1,"* ]]
 }
 
 # ── osb_python ───────────────────────────────────────────────────────────────
@@ -98,6 +134,14 @@ osb_python() {
     return 0
   fi
   return 1
+}
+
+run_python() {
+  if [[ -n "$EXPLICIT_PYTHON" ]]; then
+    "$EXPLICIT_PYTHON" "$@"
+  else
+    $PYTHON "$@"
+  fi
 }
 
 # Compare paths in one form: forward slashes and a lowercase drive letter (the
@@ -148,6 +192,10 @@ path_key() {
 
 INPUT=$(cat)
 
+if ! command -v jq >/dev/null 2>&1; then
+  strict_abort "jq is required to validate notes but was not found on PATH."
+fi
+
 # Write/Edit: tool_input.file_path. VS Code create_file: tool_input.filePath.
 # NotebookEdit: tool_input.notebook_path - an .ipynb, so the .md gate below
 # drops it; it is read here so a notebook write is not mistaken for an unknown
@@ -162,6 +210,73 @@ FILE=$(printf '%s' "$INPUT" | jq -r '
   // ""
 ' 2>/dev/null)
 
+# Codex apply_patch: no path key; the edit arrives as patch text in
+# tool_input.command ("*** Begin Patch" ... "*** End Patch"), with paths
+# relative to the payload's cwd. Codex sends the same shape to PreToolUse and
+# PostToolUse (checked against codex-cli 0.171.0 hook payloads). Each file the
+# patch adds or updates, or moves an update to, is checked by running this hook
+# again on a Write-shaped payload, and the warnings are reported together.
+# Deleted files are not checked.
+if [[ -z "$FILE" ]]; then
+  PATCH=$(printf '%s' "$INPUT" | jq -r '
+    .tool_input.command
+    | if type == "string" and startswith("*** Begin Patch") then . else "" end
+  ' 2>/dev/null)
+  if [[ -n "$PATCH" ]]; then
+    PATCH_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // ""' 2>/dev/null)
+    [[ -z "$PATCH_CWD" ]] && PATCH_CWD="$PWD"
+    PATCH_TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // "apply_patch"' 2>/dev/null)
+    PATCH_MSGS=()
+    while IFS= read -r rel; do
+      [[ -z "$rel" ]] && continue
+      # Absolute: POSIX (/...) or a Windows drive path (C:\... or C:/...),
+      # which Codex on Windows writes into patches as is.
+      case "$rel" in
+        /* | [A-Za-z]:[\\/]*) abs="$rel" ;;
+        *) abs="${PATCH_CWD%/}/$rel" ;;
+      esac
+      out=$(jq -n --arg tool "$PATCH_TOOL" --arg path "$abs" \
+        '{tool_name: $tool, tool_input: {file_path: $path}}' \
+        | bash "${BASH_SOURCE[0]}" 2>/dev/null)
+      [[ -z "$out" ]] && continue
+      msg=$(printf '%s' "$out" | jq -r '.systemMessage // empty' 2>/dev/null)
+      [[ -n "$msg" ]] && PATCH_MSGS+=("$msg")
+    done < <(printf '%s\n' "$PATCH" | awk '
+      /^\*\*\* (Add|Update) File: / {
+        if (pending != "") print pending
+        sub(/^\*\*\* (Add|Update) File: /, ""); pending = $0; next
+      }
+      /^\*\*\* Move to: / { sub(/^\*\*\* Move to: /, ""); pending = $0; next }
+      /^\*\*\* (Delete File: |End Patch)/ {
+        if (pending != "") print pending
+        pending = ""; next
+      }
+      END { if (pending != "") print pending }
+    ' | awk '!seen[$0]++')
+    if [[ ${#PATCH_MSGS[@]} -gt 0 ]]; then
+      COMBINED=""
+      for m in "${PATCH_MSGS[@]}"; do
+        [[ -n "$COMBINED" ]] && COMBINED+=$'\n\n'
+        COMBINED+="$m"
+      done
+      # No `decision: "block"` here. On a Codex PostToolUse, block replaces the
+      # tool result with the reason, so the agent was told apply_patch had
+      # failed when the file was written (live codex-cli 0.171.0 run); it may
+      # then write the note a second time. additionalContext reaches the agent
+      # without that, and systemMessage shows the warning to the user.
+      printf '%s\n' "$COMBINED" >&2
+      jq -n --arg msg "$COMBINED" '{
+        systemMessage: $msg,
+        hookSpecificOutput: {
+          hookEventName: "PostToolUse",
+          additionalContext: $msg
+        }
+      }' || strict_abort "jq failed to encode warning JSON."
+    fi
+    exit 0
+  fi
+fi
+
 # Unparseable input, or input that names no tool, is not a write this hook was
 # asked about: bail silently. A payload that names a tool but carries no path
 # key this hook knows is host drift (a new editor, a renamed field): the matcher
@@ -169,6 +284,10 @@ FILE=$(printf '%s' "$INPUT" | jq -r '
 # stderr and exit 1 (non-blocking; the write stands) instead of exiting 0 and
 # looking exactly like "not a vault file" (#171).
 if [[ -z "$FILE" ]]; then
+  if [[ "${OBSIDIAN_CHECK_NOTES_STRICT:-0}" == "1" ]]; then
+    printf 'AI-first hook: could not parse file path from input payload.\n' >&2
+    exit 2
+  fi
   TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)
   [[ -z "$TOOL" ]] && exit 0
   # Top-level scalar keys count too: a host that puts file_path beside
@@ -224,6 +343,9 @@ VAULT="${OBSIDIAN_VAULT_PATH:-}"
 SKIP_RAW="${AI_FIRST_SKIP_CHECKS:-}"
 [[ -z "$SKIP_RAW" ]] && SKIP_RAW=$(env_value AI_FIRST_SKIP_CHECKS)
 SKIP_CHECKS=",$(printf '%s' "$SKIP_RAW" | tr -d '[:space:]'),"
+ENABLE_RAW="${AI_FIRST_ENABLE_CHECKS:-}"
+[[ -z "$ENABLE_RAW" ]] && ENABLE_RAW=$(env_value AI_FIRST_ENABLE_CHECKS)
+ENABLE_CHECKS=",$(printf '%s' "$ENABLE_RAW" | tr -d '[:space:]'),"
 VAULT=$(normalize_path "$VAULT")
 VAULT="${VAULT%/}"
 VAULT_KEY=$(path_key "$VAULT")
@@ -249,9 +371,16 @@ WARNINGS=()
 # `command -v python3` passes on the Windows Store stub, which runs nothing, so
 # the three checks were skipped without a word and a note carrying an em-dash or
 # an sk- key passed silently on every Windows install (#269).
-PYTHON=$(osb_python) || PYTHON=""
-if [[ -z "$PYTHON" ]]; then
+EXPLICIT_PYTHON=""
+PYTHON=""
+if [[ -n "${OBSIDIAN_PYTHON:-}" ]] && "$OBSIDIAN_PYTHON" -c "import sys" >/dev/null 2>&1; then
+  EXPLICIT_PYTHON="$OBSIDIAN_PYTHON"
+else
+  PYTHON=$(osb_python) || PYTHON=""
+fi
+if [[ -z "$EXPLICIT_PYTHON" && -z "$PYTHON" ]]; then
   printf 'AI-first hook: no working Python found (tried python3, python, py -3, uv run), so checks 5-7 (substitution characters, secrets, tag syntax) did NOT run on %s.\n' "$BASENAME" >&2
+  [[ "${OBSIDIAN_CHECK_NOTES_STRICT:-0}" == "1" ]] && exit 2
 fi
 
 # A note saved with CRLF line endings (a Windows editor, git autocrlf) would fail
@@ -263,14 +392,14 @@ READ_FILE="$FILE"
 HAS_BOM=0
 [[ "$(head -c 3 "$FILE" 2>/dev/null | od -An -tx1 | tr -d ' \n')" == "efbbbf" ]] && HAS_BOM=1
 if [[ "$HAS_BOM" == 1 ]] || grep -q $'\r' "$FILE" 2>/dev/null; then
-  CR_FREE=$(mktemp "${TMPDIR:-/tmp}/ai-first.XXXXXX" 2>/dev/null) || exit 0
+  CR_FREE=$(mktemp "${TMPDIR:-/tmp}/ai-first.XXXXXX" 2>/dev/null) || strict_abort "failed to create temporary copy for $BASENAME."
   trap 'rm -f "$CR_FREE"' EXIT
   # A copy that failed halfway is not worth validating: silence beats a false
   # warning raised against the original.
   if [[ "$HAS_BOM" == 1 ]]; then
-    tail -c +4 "$FILE" | tr -d '\r' > "$CR_FREE" || exit 0
+    tail -c +4 "$FILE" | tr -d '\r' > "$CR_FREE" || strict_abort "failed to strip BOM/CRLF for $BASENAME."
   else
-    tr -d '\r' < "$FILE" > "$CR_FREE" || exit 0
+    tr -d '\r' < "$FILE" > "$CR_FREE" || strict_abort "failed to strip CRLF for $BASENAME."
   fi
   READ_FILE="$CR_FREE"
 fi
@@ -325,12 +454,12 @@ if check_enabled 4 && ! printf '%s\n' "$BODY" | grep -qE "$PREAMBLE_RE" ; then
 fi
 
 # ── Check 5: non-ASCII substitution characters ───────────────────────────────
-if check_enabled 5 && [[ -n "$PYTHON" ]]; then
+if check_enabled 5 && [[ -n "$EXPLICIT_PYTHON" || -n "$PYTHON" ]]; then
   # The Python scans read the real file: Python's text mode handles CRLF on its
   # own, and the mktemp path is a shell path (/tmp/...) that a native Windows
   # Python cannot open when the shell does not convert arguments, which would
   # have silently disabled these two checks.
-  NON_ASCII_HITS=$($PYTHON - "$FILE" <<'PYEOF'
+  NON_ASCII_HITS=$(run_python - "$FILE" <<'PYEOF'
 import re
 import sys
 
@@ -411,8 +540,8 @@ fi
 # ── Check 6: secrets never belong in a vault note ────────────────────────────
 # High-precision patterns only (a false positive here trains people to ignore
 # the hook). Catches real key material, not the word "password" in prose.
-if check_enabled 6 && [[ -n "$PYTHON" ]]; then
-  SECRET_HITS=$($PYTHON - "$FILE" <<'PYEOF'
+if check_enabled 6 && [[ -n "$EXPLICIT_PYTHON" || -n "$PYTHON" ]]; then
+  SECRET_HITS=$(run_python - "$FILE" <<'PYEOF'
 import re
 import sys
 
@@ -452,10 +581,10 @@ fi
 # `/` for nesting, and must contain at least one non-numeric character. `33`,
 # `2.0`, `q3 2026` are all silently broken in the UI. Same rule as
 # scripts/vault_health.py check_tag_syntax - keep the two in step.
-if check_enabled 7 && [[ -n "$PYTHON" ]]; then
+if check_enabled 7 && [[ -n "$EXPLICIT_PYTHON" || -n "$PYTHON" ]]; then
   # The script arrives on stdin (python3 -), so the frontmatter goes in via the
   # environment - piping it would be swallowed by the heredoc.
-  TAG_HITS=$(AI_FIRST_FRONTMATTER="$FRONTMATTER" $PYTHON - <<'PYEOF'
+  TAG_HITS=$(AI_FIRST_FRONTMATTER="$FRONTMATTER" run_python - <<'PYEOF'
 import os
 import re
 
@@ -513,6 +642,59 @@ PYEOF
     while IFS= read -r hit; do
       [[ -n "$hit" ]] && WARNINGS+=("$hit")
     done <<< "$TAG_HITS"
+  fi
+fi
+
+# ── Check 8 (opt-in): valid status enum for core status-bearing types ────────
+# Bases views (Projects.base, Tasks.base), /obsidian-projects, and
+# /obsidian-health filter on exact status tokens. A synonym such as
+# `status: paused` on `type: project` drops the note from the filtered views.
+# Runs only when a vault lists it in AI_FIRST_ENABLE_CHECKS: vaults with their
+# own statuses would otherwise be warned on every write.
+if check_opted_in 8 && check_enabled 8; then
+  STATUS_HIT=$(printf '%s\n' "$FRONTMATTER" | awk '
+    function clean_scalar(raw,    s, q, i) {
+      sub(/^[[:space:]]+/, "", raw)
+      if (raw == "") return ""
+      q = substr(raw, 1, 1)
+      if (q == "\"" || q == "\047") {
+        s = substr(raw, 2)
+        i = index(s, q)
+        if (i > 0) return substr(s, 1, i - 1)
+        return s
+      }
+      sub(/[[:space:]]+#.*$/, "", raw)
+      sub(/[[:space:]]+$/, "", raw)
+      return raw
+    }
+    /^type:[[:space:]]*/ && note_type == "" {
+      sub(/^type:[[:space:]]*/, "")
+      note_type = tolower(clean_scalar($0))
+    }
+    /^status:[[:space:]]*/ && !seen_status {
+      seen_status = 1
+      sub(/^status:[[:space:]]*/, "")
+      note_status = clean_scalar($0)
+    }
+    END {
+      if (note_type == "" || note_status == "" || index(note_status, "<%") > 0) exit 0
+      allowed = ""
+      if (note_type == "project") allowed = "active, planning, on-hold, blocked, stalled, idle, completed, archived"
+      else if (note_type == "task") allowed = "in-progress, open, waiting, done, completed, cancelled"
+      else if (note_type == "tool") allowed = "active, evaluating, retired"
+      else if (note_type == "idea") allowed = "captured, exploring, graduated, shelved"
+      else if (note_type == "adr") allowed = "proposed, accepted, superseded"
+      else if (note_type == "conflict") allowed = "open, resolved"
+      if (allowed == "") exit 0
+      n = split(allowed, items, ", ")
+      for (j = 1; j <= n; j++) {
+        if (note_status == items[j]) exit 0
+      }
+      printf "invalid status \047%s\047 for type \047%s\047 (expected one of: %s).", note_status, note_type, allowed
+    }
+  ')
+  if [[ -n "$STATUS_HIT" ]]; then
+    WARNINGS+=("$BASENAME has $STATUS_HIT")
   fi
 fi
 

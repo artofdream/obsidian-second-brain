@@ -154,7 +154,7 @@ ai-first: true
 date: YYYY-MM-DD              # creation
 updated: YYYY-MM-DD           # last meaningful update
 type: project
-status: active                # active | planning | completed | archived | on-hold
+status: active                # active | planning | on-hold | blocked | stalled | idle | completed | archived
 tags: [project, ...]
 related-people: ["[[People/...]]", ...]
 related-projects: ["[[Projects/...]]", ...]
@@ -215,11 +215,25 @@ related-projects: ["[[Projects/...]]", ...]
 ai-first: true
 ```
 
+### `type: concept`
+Reference pages for domain concepts, frameworks, service models, and methodologies (compiled by `/obsidian-ingest` Step 6 into `wiki/concepts/` or `Knowledge/` per `references/folder-map.md`, matching `references/vault-schema.md` § Concept Note):
+```yaml
+date: YYYY-MM-DD
+updated: YYYY-MM-DD           # optional
+type: concept
+tags: [concept, ...]
+status: active                # optional - active | graduated | archived
+related-people: ["[[People/...]]", ...]
+related-projects: ["[[Projects/...]]", ...]
+sources: [...]
+ai-first: true
+```
+
 ### `type: task`
 ```yaml
 date: YYYY-MM-DD
 type: task
-status: in-progress           # in-progress | done | waiting | cancelled
+status: in-progress           # in-progress | open | waiting | done | completed | cancelled
 priority: 🔴 | 🟡 | 🟢
 due: YYYY-MM-DD
 tags: [task, ...]
@@ -318,7 +332,7 @@ A vault that has decided a locator is not a source sets `"source_policy": "stric
 - `medium` - provenance is traceable from signals capture already had: a named author or channel, a publication date, a stable URL, a repository owner.
 - `speculation` - the floor. Provenance unknown, derived (a summary of a summary) or conflicting. An uninvestigated source is `speculation`, which is the honest default and not an error state.
 
-The exact signals, and the rule that makes a label checkable by reading the note, are in `references/source-quality-check.md`. The field says nothing about whether the claims are true. `/obsidian-health` warns when a note cites only `speculation` sources; `"source_quality_policy": "silent"` in `.vault-config.json` mutes that, and no value blocks a capture.
+The exact signals, and the rule that makes a label checkable by reading the note, are in `references/source-quality-check.md`. The field says nothing about whether the claims are true. `/obsidian-health` warns when a note cites only `speculation` sources; `"source_quality_policy": "silent"` in `.vault-config.json` mutes that, and no value blocks a capture. At compile time, `/obsidian-ingest` and `/obsidian-synthesize` treat a `speculation` source as a proposal: it never rewrites an existing note on its own, even in `unattended` mode.
 
 ## Documented exceptions
 
@@ -351,6 +365,12 @@ Use existing wikilinks when naming vault entities; preserve source URLs in evide
 Use the same fields as `crew-log`, with `type: crew-lessons` and the file's creation date.
 Each row holds ID, date, author, recipient, kind, status, text, and evidence.
 Status starts `open`. Only a human keep or drop decision changes it to `kept` or `dropped`.
+
+### `type: crew-lessons-archive`
+
+Use the same fields and row layout as `crew-lessons`, with `type: crew-lessons-archive` and the file's creation date.
+`lessons-archive.md` holds only `kept` and `dropped` rows, moved there by a human-run `archive`.
+New lesson IDs count this file too, so an archived ID is never issued again.
 
 Crew files are append-oriented operational records. They do not create entity stubs or trigger daily-note, index, and operation-log propagation.
 The folder can live outside a vault, and jobs already provide their own dated audit trail.
@@ -443,7 +463,7 @@ ai-first: true
 ```
 
 ### `type: agenda-snapshot`
-Written by `/obsidian-agenda`. A re-derivable point-in-time view of the calendar - Google Calendar is the source of truth, not this note. `fetched-at` is the recency anchor.
+Written by `/obsidian-calendar agenda`. A re-derivable point-in-time view of the calendar - Google Calendar is the source of truth, not this note. `fetched-at` is the recency anchor.
 ```yaml
 date: YYYY-MM-DD              # date the snapshot was generated
 type: agenda-snapshot
@@ -459,7 +479,7 @@ ai-first: true
 ```
 
 ### `type: meeting`
-Written by `/obsidian-meeting` from a calendar event. Notes / Decisions / Action items sections start empty - never fabricate them (see the anti-fabrication hard rule).
+Written by `/obsidian-calendar meeting` from a calendar event. Notes / Decisions / Action items sections start empty - never fabricate them (see the anti-fabrication hard rule).
 ```yaml
 date: YYYY-MM-DD
 type: meeting
@@ -489,6 +509,36 @@ tags: [recurring-task]
 ai-first: true
 ```
 
+### `type: workflow`
+Written by `/obsidian-workflow`. How the owner does one repeated job, in their words: Trigger and input, numbered Steps (each marked `Kind: click` or `Kind: decision`, with judgment calls and checks), Output, Human checks, Where it trips (dated lines), Open questions. A human check is a hard stop for an agent running the job. Lives in the workflows folder (per `references/folder-map.md`).
+```yaml
+date: YYYY-MM-DD
+updated: YYYY-MM-DD
+type: workflow
+status: draft                # draft (has TBDs) | tested (a fresh run worked end to end) | retired
+owner: "[[People/...]]"
+cadence: ""                  # e.g. "weekly Fri", "per new client", "TBD"
+trigger: ""                  # what starts the job
+inputs: []
+outputs: []
+tools: []
+related: []                  # wikilinks to projects and people
+last-tested: YYYY-MM-DD      # or TBD
+tags: [workflow]
+ai-first: true
+```
+
+### `type: corrections-log`
+Written by `scripts/corrections.py` for `/obsidian-correct`. One note per vault, `Corrections Log.md` in the concepts folder (per `references/folder-map.md`). Every answer an agent got wrong from the vault, one `### YYYY-MM-DD - Title` entry each, with `- question:`, `- wrong:`, `- right:`, `- cause:` (`note-wrong` | `search-miss` | `misread` | `missing`), `- fixed-in:` (wikilink) and `- gold:` (vault-relative path) lines. Keep that line shape: the script parses it, and `corrections.py cases` turns each entry into a retrieval test case.
+```yaml
+date: YYYY-MM-DD             # first entry
+updated: YYYY-MM-DD          # newest entry
+type: corrections-log
+entries: 0                   # kept current by the script
+tags: [corrections-log, meta]
+ai-first: true
+```
+
 ### `type: architecture-overview`
 Written by `/obsidian-architect`. The top-level map of a codebase: stack, modules, one diagram, personas. Lives under `Projects/<name>/Architecture/`.
 ```yaml
@@ -497,6 +547,7 @@ type: architecture-overview
 project: "[[Projects/...]]"
 stack: []                    # languages / frameworks detected
 scanned-commit: ""           # the git short-commit the docs reflect (recency anchor)
+codebase-path: ""            # absolute path of the scanned repo; architect_staleness.py runs git there
 tags: [architecture]
 ai-first: true
 ```
@@ -511,6 +562,73 @@ module: ""                   # module name
 path: ""                     # path within the codebase
 scanned-commit: ""
 tags: [architecture]
+ai-first: true
+```
+
+### `type: architecture-tour`
+Written by `/obsidian-architect`: one numbered reading order for a newcomer, built from the scan's `reading_order`. Entry points first, then core modules by how many modules use them, then support.
+```yaml
+date: YYYY-MM-DD
+type: architecture-tour
+project: "[[Projects/...]]"
+scanned-commit: ""
+tags: [architecture]
+ai-first: true
+```
+
+### Preset template types (`scripts/bootstrap_vault.py`)
+Vault presets install note templates for domain-specific records. Each follows the universal rules (`date`, `type`, `tags`, `ai-first: true`, `## For future agent` preamble). Where a template sets `status:`, the value shown is the one default `scripts/bootstrap_vault.py` writes; these types have no fixed status list, and a vault may use its own values:
+
+#### `type: literature` (`researcher` preset)
+Distillation of a single book, paper, or work - key claims, methodology, critique, and connections (distinct from raw `type: source` captures under `raw/`):
+```yaml
+date: YYYY-MM-DD
+type: literature
+tags: [literature, ...]
+source: "[[...]]"            # or verbatim publisher/DOI URL
+ai-first: true
+```
+
+#### `type: hypothesis` (`researcher` preset)
+```yaml
+date: YYYY-MM-DD
+type: hypothesis
+tags: [hypothesis, ...]
+status: open                 # template default
+confidence: medium           # stated | high | medium | speculation
+ai-first: true
+```
+
+#### `type: architecture` / `type: debug` (`builder` preset)
+Manual system-design notes (`type: architecture`, distinct from generated `architecture-overview` / `architecture-module`) and bug root-cause notes (`type: debug`):
+```yaml
+date: YYYY-MM-DD
+type: architecture           # or: type: debug
+tags: [architecture]         # or: [debug]
+project: "[[Projects/...]]"
+status: investigating        # on type: debug (template default)
+ai-first: true
+```
+
+#### `type: post` / `type: audience` (`creator` preset)
+```yaml
+date: YYYY-MM-DD
+type: post                   # or: type: audience
+tags: [content]              # or: [audience]
+platform: ""                 # on type: post
+status: draft                # on type: post (template default)
+hook: ""                     # on type: post
+segment: ""                  # on type: audience
+ai-first: true
+```
+
+#### `type: goal` / `type: mention` (`default` preset) and `type: okr` (`executive` preset)
+```yaml
+date: YYYY-MM-DD
+type: goal                   # or: type: mention | type: okr
+tags: [goal]                 # or: [mention] | [okr]
+status: active               # on goal / okr (template default)
+progress: 0                  # on goal / okr (0-100)
 ai-first: true
 ```
 
@@ -614,3 +732,9 @@ When auditing an existing note (Phase 2 work or one-off cleanup), verify:
 ## Migration Note
 
 This rule was established 2026-04-25 and shipped as part of obsidian-second-brain v0.5.0 (Research Toolkit). All 5 research commands (`/x-read`, `/x-pulse`, `/research`, `/research-deep`, `/youtube`) follow it from day one. The 26 existing `/obsidian-*` commands were updated in v0.6.0 (Phase 2) to explicitly reference this document. Notes written before that may not yet meet the standard - `/obsidian-health` flags them.
+
+<!-- author-credit -->
+
+---
+
+From [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain), created by Eugeniu Ghelbur (AI Automation Engineer working on agent memory). Questions or consulting: [LinkedIn](https://www.linkedin.com/in/eugeniu-ghelbur/) or [e.ghelbur@gmail.com](mailto:e.ghelbur@gmail.com). More: [The AI Operator](https://theaioperator.io/?utm_source=github&utm_medium=file-credit) | [X](https://x.com/eugeniu_ghelbur) | [GitHub](https://github.com/eugeniughelbur). MIT license.

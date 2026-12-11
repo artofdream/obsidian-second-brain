@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """/research [topic] [--free] [--academic] - web research with citations.
 
 Two modes, chosen automatically:
 
-- Paid (default when PERPLEXITY_API_KEY is set): Perplexity Sonar produces a
+- Paid (default when PERPLEXITY_API_KEY is set): Perplexity's Agent API produces a
   finished deep dossier, and this script saves the AI-first note itself.
 - Free (no key set, or --free passed): fetch raw results from free, key-less
   sources in parallel and emit them as JSON. The calling Claude then synthesizes
@@ -97,6 +101,23 @@ def _free_sources(academic: bool):
 
         sources.append(BraveSource())
 
+    # Keenable needs no key, so it opts in through RESEARCH_KEENABLE=1 instead.
+    # Unset means it never runs and makes no request; KEENABLE_API_KEY alone
+    # never switches it on (the key only lifts the anonymous rate limit).
+    if os.environ.get("RESEARCH_KEENABLE", "").strip() == "1":
+        from .lib.sources.keenable import KeenableSource
+
+        sources.append(KeenableSource())
+
+    # Parallel's Search MCP needs no key either, so it opts in through
+    # RESEARCH_PARALLEL=1. Unset means it never runs and makes no request;
+    # PARALLEL_API_KEY alone never switches it on (the key only lifts the
+    # anonymous rate limit).
+    if os.environ.get("RESEARCH_PARALLEL", "").strip() == "1":
+        from .lib.sources.parallel import ParallelSource
+
+        sources.append(ParallelSource())
+
     return sources
 
 
@@ -126,11 +147,11 @@ def run_free(topic: str, academic: bool) -> int:
 
 
 def run_paid(topic: str) -> int:
-    """Perplexity Sonar deep dossier, synthesized and saved by this script."""
+    """Perplexity deep dossier, synthesized and saved by this script."""
     from .lib import perplexity, vault
 
     prompt = PROMPT_TEMPLATE.format(topic=topic)
-    print(f"[/research] Researching '{topic}' via Perplexity Sonar...\n", file=sys.stderr)
+    print(f"[/research] Researching '{topic}' via Perplexity...\n", file=sys.stderr)
 
     try:
         result = perplexity.call(prompt, deep=False, max_tokens=4500)
@@ -156,7 +177,7 @@ def run_paid(topic: str) -> int:
 
     now = datetime.now()
     preamble = (
-        f"For future agent: This note is a Perplexity Sonar deep dossier on \"{topic}\" "
+        f"For future agent: This note is a Perplexity deep dossier on \"{topic}\" "
         f"performed on {now.strftime('%Y-%m-%d %H:%M')}. It captures key facts with recency markers, "
         f"timeline, key players, contrarian views, and open questions. "
         f"Every claim was sourced at the time of research - verify recency markers before relying on individual facts."

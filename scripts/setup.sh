@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 # setup.sh - obsidian-second-brain one-command installer
 #
 # Usage:
@@ -189,6 +193,50 @@ else
   green "   SessionStart hook wired (injects _CLAUDE.md once per session)"
 fi
 
+# ── add vault-first PreToolUse nudge ─────────────────────────────────────────
+# Reminds the agent, on Grep/Glob/Bash calls that search the vault, to use OSB
+# search (it skips _export/, .trash/ and backup copies). Never blocks.
+
+NUDGE_HOOK="$SKILL_DIR/hooks/vault-first-nudge.sh"
+[[ -f "$NUDGE_HOOK" ]] && chmod +x "$NUDGE_HOOK"
+
+EXISTING_NUDGE=$(jq -r '
+  .hooks.PreToolUse // [] |
+  .[].hooks // [] |
+  .[].command // ""
+' "$SETTINGS" 2>/dev/null | grep -F "vault-first-nudge" || true)
+
+if [[ -n "$EXISTING_NUDGE" ]]; then
+  if [[ "$EXISTING_NUDGE" == "$NUDGE_HOOK" ]]; then
+    yellow "   PreToolUse nudge already configured - skipping"
+  else
+    jq --arg cmd "$NUDGE_HOOK" '
+      .hooks.PreToolUse = [
+        .hooks.PreToolUse[]? |
+        .hooks = [
+          .hooks[]? |
+          if ((.command // "") | contains("vault-first-nudge"))
+          then .command = $cmd else . end
+        ]
+      ]
+    ' "$SETTINGS" > "$SETTINGS.tmp" && mv "$SETTINGS.tmp" "$SETTINGS"
+    green "   PreToolUse nudge path refreshed"
+  fi
+else
+  jq --arg cmd "$NUDGE_HOOK" '
+    .hooks = (.hooks // {}) |
+    .hooks.PreToolUse = (.hooks.PreToolUse // []) + [{
+      "matcher": "Grep|Glob|Bash",
+      "hooks": [{
+        "type": "command",
+        "command": $cmd,
+        "timeout": 5
+      }]
+    }]
+  ' "$SETTINGS" > "$SETTINGS.tmp" && mv "$SETTINGS.tmp" "$SETTINGS"
+  green "   PreToolUse nudge wired (vault-first search and shell-write reminders; off: OSB_VAULT_NUDGE=0)"
+fi
+
 # ── register slash commands ──────────────────────────────────────────────────
 
 step "3. Registering slash commands in $OSB_HOME/.claude/commands/..."
@@ -230,14 +278,14 @@ echo "   It is optional: in Claude Code, Claude reads/writes vault files directl
 echo "   and everything works without it. The server is mainly useful for other"
 echo "   MCP clients (Claude Desktop, Cursor, Hermes). It needs 'uv' on PATH."
 echo ""
-MCP_CMD="claude mcp add obsidian-second-brain -s user -e OBSIDIAN_VAULT_PATH=\"$VAULT\" -- uv run --no-project --with 'mcp<2' python \"$SKILL_DIR/integrations/obsidian-mcp-server/server.py\""
+MCP_CMD="claude mcp add obsidian-second-brain -s user -e OBSIDIAN_VAULT_PATH=\"$VAULT\" -- uv run --no-project --with 'mcp>=2.3,<3' python \"$SKILL_DIR/integrations/obsidian-mcp-server/server.py\""
 REPLY=n
 if [[ -t 0 ]]; then
   read -r -p "   Configure the bundled MCP server? [y/N] " REPLY
 fi
 if [[ "$REPLY" =~ ^[Yy]$ ]]; then
   if command -v claude &>/dev/null && command -v uv &>/dev/null; then
-    claude mcp add obsidian-second-brain -s user -e OBSIDIAN_VAULT_PATH="$VAULT" -- uv run --no-project --with 'mcp<2' python "$SKILL_DIR/integrations/obsidian-mcp-server/server.py"
+    claude mcp add obsidian-second-brain -s user -e OBSIDIAN_VAULT_PATH="$VAULT" -- uv run --no-project --with 'mcp>=2.3,<3' python "$SKILL_DIR/integrations/obsidian-mcp-server/server.py"
     green "   MCP server configured"
   else
     yellow "   claude and/or uv CLI not found - skipping MCP setup"

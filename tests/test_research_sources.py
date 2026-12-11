@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
+import requests
 
 from scripts.research.lib import cache, http, source_config
 from scripts.research.lib.aggregator import aggregate
@@ -30,8 +32,10 @@ def test_library_imports_without_vault_path():
     from scripts.research.lib.sources.devto import DevToSource
     from scripts.research.lib.sources.duckduckgo import DuckDuckGoSource
     from scripts.research.lib.sources.hackernews import HackerNewsSource
+    from scripts.research.lib.sources.keenable import KeenableSource
     from scripts.research.lib.sources.lobsters import LobstersSource
     from scripts.research.lib.sources.openalex import OpenAlexSource
+    from scripts.research.lib.sources.parallel import ParallelSource
     from scripts.research.lib.sources.reddit import RedditSource
     from scripts.research.lib.sources.semantic_scholar import SemanticScholarSource
     from scripts.research.lib.sources.tavily import TavilySource
@@ -39,10 +43,11 @@ def test_library_imports_without_vault_path():
 
     names = {
         ArxivSource.name, CrossRefSource.name, DevToSource.name, DuckDuckGoSource.name,
-        HackerNewsSource.name, LobstersSource.name, OpenAlexSource.name, RedditSource.name,
-        SemanticScholarSource.name, TavilySource.name, WikipediaSource.name,
+        HackerNewsSource.name, KeenableSource.name, LobstersSource.name, OpenAlexSource.name,
+        ParallelSource.name, RedditSource.name, SemanticScholarSource.name, TavilySource.name,
+        WikipediaSource.name,
     }
-    assert len(names) == 11  # all source names distinct
+    assert len(names) == 13  # all source names distinct
 
 
 def test_result_json_roundtrip():
@@ -267,6 +272,396 @@ def test_free_sources_gate_brave_on_key(monkeypatch):
     assert "BraveSource" in with_key
 
 
+class _KeenableWire(requests.adapters.BaseAdapter):
+    """Stand-in for api.keenable.ai, mounted on the source's real toolkit
+    session: it records each prepared request and answers with a canned status
+    and JSON body, so the tests see the exact wire request and nothing leaves
+    the machine."""
+
+    def __init__(self, status=200, body=None):
+        super().__init__()
+        self.status = status
+        self.body = {"results": []} if body is None else body
+        self.sent = []
+
+    def send(self, request, **kwargs):
+        self.sent.append((request, kwargs))
+        resp = requests.Response()
+        resp.status_code = self.status
+        resp.reason = "OK" if self.status == 200 else "Too Many Requests"
+        resp._content = json.dumps(self.body).encode()
+        resp.headers["Content-Type"] = "application/json"
+        resp.url = request.url
+        resp.request = request
+        return resp
+
+    def close(self):
+        pass
+
+
+def _keenable(monkeypatch, tmp_path, wire, key=None, email=None):
+    """An opted-in KeenableSource on the real toolkit session with the fake
+    wire mounted, an isolated disk cache and freshly loaded source config."""
+    from scripts.research.lib.sources.keenable import KeenableSource
+
+    monkeypatch.setenv("RESEARCH_KEENABLE", "1")
+    for var, value in (("KEENABLE_API_KEY", key), ("RESEARCH_CONTACT_EMAIL", email)):
+        if value:
+            monkeypatch.setenv(var, value)
+        else:
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("RESEARCH_CACHE_TTL_HOURS", raising=False)
+    monkeypatch.setattr(source_config, "_CACHE", None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    src = KeenableSource()
+    src._session.mount("https://", wire)
+    return src
+
+
+def test_keenable_requires_opt_in(monkeypatch):
+    """Without RESEARCH_KEENABLE=1 the constructor refuses, so the source can
+    never send a request. KEENABLE_API_KEY alone does not switch it on."""
+    from scripts.research.lib.sources.keenable import KeenableSource
+
+    monkeypatch.delenv("RESEARCH_KEENABLE", raising=False)
+    monkeypatch.setenv("KEENABLE_API_KEY", "keen-test-key")
+    with pytest.raises(RuntimeError):
+        KeenableSource()
+    for value in ("", "0"):
+        monkeypatch.setenv("RESEARCH_KEENABLE", value)
+        with pytest.raises(RuntimeError):
+            KeenableSource()
+
+
+def test_free_sources_gate_keenable_on_env(monkeypatch):
+    """Keenable joins the free-mode pool only with RESEARCH_KEENABLE=1, never
+    on KEENABLE_API_KEY alone, and stays out of academic mode either way."""
+    from scripts.research import research
+
+    monkeypatch.delenv("RESEARCH_KEENABLE", raising=False)
+    monkeypatch.setenv("KEENABLE_API_KEY", "keen-test-key")
+    key_only = {type(s).__name__ for s in research._free_sources(academic=False)}
+    assert "KeenableSource" not in key_only
+
+    monkeypatch.setenv("RESEARCH_KEENABLE", "0")
+    off = {type(s).__name__ for s in research._free_sources(academic=False)}
+    assert "KeenableSource" not in off
+
+    monkeypatch.setenv("RESEARCH_KEENABLE", "1")
+    on = {type(s).__name__ for s in research._free_sources(academic=False)}
+    assert "KeenableSource" in on
+
+    academic = {type(s).__name__ for s in research._free_sources(academic=True)}
+    assert "KeenableSource" not in academic
+
+
+def test_keenable_source_search_keyless(monkeypatch, tmp_path):
+    """Without a key the source posts the query to the public endpoint with a
+    bounded timeout. The only identifying headers name the toolkit: the
+    X-Keenable-Title app identifier and a bare User-Agent, without the
+    RESEARCH_CONTACT_EMAIL the shared session adds for the polite pools. The
+    result text comes from `snippet` (Keenable's `description` is always
+    empty), and rows without a URL are dropped."""
+    wire = _KeenableWire(body={
+        "results": [
+            {"title": "Keenable Result", "url": "https://example.com",
+             "description": "", "snippet": "A snippet"},
+            {"title": "dropped", "url": "", "snippet": "no url"},
+        ]
+    })
+    src = _keenable(monkeypatch, tmp_path, wire, email="me@x.io")
+    assert src._session.headers["User-Agent"].endswith("(mailto:me@x.io)")
+
+    results = src.search("test query", n=5)
+
+    assert [(r.source, r.title, r.url, r.snippet) for r in results] == [
+        ("keenable", "Keenable Result", "https://example.com", "A snippet"),
+    ]
+    assert len(wire.sent) == 1
+    request, kwargs = wire.sent[0]
+    assert (request.method, request.url) == ("POST", "https://api.keenable.ai/v1/search/public")
+    assert request.headers["X-Keenable-Title"] == "obsidian-second-brain"
+    assert request.headers["User-Agent"] == http.USER_AGENT_BASE
+    assert "X-API-Key" not in request.headers
+    assert not any("me@x.io" in value for value in request.headers.values())
+    assert json.loads(request.body) == {"query": "test query", "max_results": 5}
+    assert kwargs["timeout"] == http.DEFAULT_TIMEOUT
+
+
+def test_keenable_source_uses_key_when_set(monkeypatch, tmp_path):
+    """An optional KEENABLE_API_KEY switches to the keyed endpoint and travels
+    in the X-API-Key header, never in the JSON body."""
+    wire = _KeenableWire()
+    src = _keenable(monkeypatch, tmp_path, wire, key="keen-test-key")
+
+    src.search("test query", n=5)
+
+    request, _ = wire.sent[0]
+    assert request.url == "https://api.keenable.ai/v1/search"
+    assert request.headers["X-API-Key"] == "keen-test-key"
+    assert json.loads(request.body) == {"query": "test query", "max_results": 5}
+
+
+def test_keenable_snippet_is_collapsed_and_capped(monkeypatch, tmp_path):
+    """Keenable sends raw page text in `snippet` (a few thousand chars with
+    newlines). The source collapses whitespace and caps it to a preview, so the
+    aggregated JSON stays the same size it is for every other source."""
+    from scripts.research.lib.sources.keenable import MAX_SNIPPET_CHARS
+
+    long_text = "word\n\n" * MAX_SNIPPET_CHARS  # well over the cap, with newlines
+    wire = _KeenableWire(body={"results": [{"title": "t", "url": "https://x.y", "snippet": long_text}]})
+    src = _keenable(monkeypatch, tmp_path, wire)
+
+    snippet = src.search("q", n=1)[0].snippet
+    assert snippet is not None
+    assert len(snippet) <= MAX_SNIPPET_CHARS
+    assert "\n" not in snippet  # whitespace collapsed to single spaces
+
+
+def test_keenable_results_use_the_shared_cache(monkeypatch, tmp_path):
+    """Results go through the shared on-disk result cache like every other
+    source: a repeated query is answered from the cache with no request."""
+    wire = _KeenableWire(body={"results": [{"title": "t", "url": "https://x.y", "snippet": "s"}]})
+    src = _keenable(monkeypatch, tmp_path, wire)
+
+    first = src.search("rust async", n=5)
+    second = src.search("rust async", n=5)
+
+    assert len(wire.sent) == 1
+    assert first == second
+    assert cache._key("keenable", "rust async").exists()
+
+
+def test_keenable_failure_is_reported_through_the_aggregator(monkeypatch, tmp_path):
+    """A service error (here a 429) surfaces as an aggregator warning like any
+    other source's failure: the run does not crash and nothing is cached."""
+    wire = _KeenableWire(status=429, body={"detail": "rate limited"})
+    src = _keenable(monkeypatch, tmp_path, wire)
+
+    out = aggregate("topic", [src], n_per_source=5, timeout=10)
+
+    assert out["stats"]["sources_attempted"] == 1
+    assert out["stats"]["sources_succeeded"] == 0
+    assert any(w.startswith("keenable:") and "429" in w for w in out["warnings"])
+    assert not cache._key("keenable", "topic").exists()
+
+
+class _ParallelWire(requests.adapters.BaseAdapter):
+    """Stand-in for search.parallel.ai, mounted on the source's real toolkit
+    session: it records each prepared request and answers with a canned status
+    and JSON-RPC body, so the tests see the exact wire request and nothing
+    leaves the machine."""
+
+    def __init__(self, status=200, body=None, results=None):
+        super().__init__()
+        self.status = status
+        if body is None:
+            payload = {"search_id": "search_1", "results": results or []}
+            body = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "structuredContent": payload,
+                    "isError": False,
+                },
+            }
+        self.body = body
+        self.sent = []
+
+    def send(self, request, **kwargs):
+        self.sent.append((request, kwargs))
+        resp = requests.Response()
+        resp.status_code = self.status
+        resp.reason = "OK" if self.status == 200 else "Too Many Requests"
+        resp._content = json.dumps(self.body).encode()
+        resp.headers["Content-Type"] = "application/json"
+        resp.url = request.url
+        resp.request = request
+        return resp
+
+    def close(self):
+        pass
+
+
+def _parallel(monkeypatch, tmp_path, wire, key=None, email=None):
+    """An opted-in ParallelSource on the real toolkit session with the fake
+    wire mounted, an isolated disk cache and freshly loaded source config."""
+    from scripts.research.lib.sources.parallel import ParallelSource
+
+    monkeypatch.setenv("RESEARCH_PARALLEL", "1")
+    for var, value in (("PARALLEL_API_KEY", key), ("RESEARCH_CONTACT_EMAIL", email)):
+        if value:
+            monkeypatch.setenv(var, value)
+        else:
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("RESEARCH_CACHE_TTL_HOURS", raising=False)
+    monkeypatch.setattr(source_config, "_CACHE", None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    src = ParallelSource()
+    src._session.mount("https://", wire)
+    return src
+
+
+def test_parallel_requires_opt_in(monkeypatch):
+    """Without RESEARCH_PARALLEL=1 the constructor refuses before it even opens
+    a session, so the source can never send a request. PARALLEL_API_KEY alone
+    does not switch it on."""
+    from scripts.research.lib.sources.parallel import ParallelSource
+
+    def _no_session(*args, **kwargs):
+        raise AssertionError("opted-out source opened an HTTP session")
+
+    monkeypatch.setattr(http, "get_session", _no_session)
+    monkeypatch.delenv("RESEARCH_PARALLEL", raising=False)
+    monkeypatch.setenv("PARALLEL_API_KEY", "par-test-key")
+    with pytest.raises(RuntimeError):
+        ParallelSource()
+    for value in ("", "0"):
+        monkeypatch.setenv("RESEARCH_PARALLEL", value)
+        with pytest.raises(RuntimeError):
+            ParallelSource()
+
+
+def test_free_sources_gate_parallel_on_env(monkeypatch):
+    """Parallel joins the free-mode pool only with RESEARCH_PARALLEL=1, never on
+    PARALLEL_API_KEY alone, and stays out of academic mode either way."""
+    from scripts.research import research
+
+    monkeypatch.delenv("RESEARCH_PARALLEL", raising=False)
+    monkeypatch.setenv("PARALLEL_API_KEY", "par-test-key")
+    key_only = {type(s).__name__ for s in research._free_sources(academic=False)}
+    assert "ParallelSource" not in key_only
+
+    monkeypatch.setenv("RESEARCH_PARALLEL", "0")
+    off = {type(s).__name__ for s in research._free_sources(academic=False)}
+    assert "ParallelSource" not in off
+
+    monkeypatch.setenv("RESEARCH_PARALLEL", "1")
+    on = {type(s).__name__ for s in research._free_sources(academic=False)}
+    assert "ParallelSource" in on
+
+    academic = {type(s).__name__ for s in research._free_sources(academic=True)}
+    assert "ParallelSource" not in academic
+
+
+def test_parallel_source_search_keyless(monkeypatch, tmp_path):
+    """Without a key the source posts one JSON-RPC tools/call for web_search to
+    the MCP endpoint with a bounded timeout. The only identifying header names
+    the toolkit: a bare User-Agent, without the RESEARCH_CONTACT_EMAIL the
+    shared session adds for the polite pools. Each result keeps its publish
+    date, the preview comes from the first excerpt, and rows without a URL are
+    dropped."""
+    wire = _ParallelWire(results=[
+        {"title": "Parallel Result", "url": "https://example.com",
+         "publish_date": "2026-09-04", "excerpts": ["An excerpt", "second"]},
+        {"title": "dropped", "url": "", "excerpts": ["no url"]},
+    ])
+    src = _parallel(monkeypatch, tmp_path, wire, email="me@x.io")
+    assert src._session.headers["User-Agent"].endswith("(mailto:me@x.io)")
+
+    results = src.search("test query", n=5)
+
+    assert [(r.source, r.title, r.url, r.snippet, r.posted_at) for r in results] == [
+        ("parallel", "Parallel Result", "https://example.com", "An excerpt", "2026-09-04"),
+    ]
+    assert len(wire.sent) == 1
+    request, kwargs = wire.sent[0]
+    assert (request.method, request.url) == ("POST", "https://search.parallel.ai/mcp")
+    assert request.headers["User-Agent"] == http.USER_AGENT_BASE
+    assert "Authorization" not in request.headers
+    assert not any("me@x.io" in value for value in request.headers.values())
+    assert json.loads(request.body) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "web_search",
+            "arguments": {"objective": "test query", "search_queries": ["test query"]},
+        },
+    }
+    assert kwargs["timeout"] == http.DEFAULT_TIMEOUT
+
+
+def test_parallel_source_uses_key_when_set(monkeypatch, tmp_path):
+    """An optional PARALLEL_API_KEY travels as a Bearer token in the
+    Authorization header, never in the JSON-RPC body."""
+    wire = _ParallelWire()
+    src = _parallel(monkeypatch, tmp_path, wire, key="par-test-key")
+
+    src.search("test query", n=5)
+
+    request, _ = wire.sent[0]
+    assert request.url == "https://search.parallel.ai/mcp"
+    assert request.headers["Authorization"] == "Bearer par-test-key"
+    assert "par-test-key" not in request.body.decode()
+
+
+def test_parallel_excerpt_is_collapsed_and_capped(monkeypatch, tmp_path):
+    """web_search sends raw page text in `excerpts` (a few thousand chars with
+    newlines). The source collapses whitespace and caps it to a preview, so the
+    aggregated JSON stays the same size it is for every other source."""
+    from scripts.research.lib.sources.parallel import MAX_SNIPPET_CHARS
+
+    long_text = "word\n\n" * MAX_SNIPPET_CHARS  # well over the cap, with newlines
+    wire = _ParallelWire(results=[{"title": "t", "url": "https://x.y", "excerpts": [long_text]}])
+    src = _parallel(monkeypatch, tmp_path, wire)
+
+    snippet = src.search("q", n=1)[0].snippet
+    assert snippet is not None
+    assert len(snippet) <= MAX_SNIPPET_CHARS
+    assert "\n" not in snippet  # whitespace collapsed to single spaces
+
+
+def test_parallel_results_use_the_shared_cache(monkeypatch, tmp_path):
+    """Results go through the shared on-disk result cache like every other
+    source: a repeated query is answered from the cache with no request."""
+    wire = _ParallelWire(results=[{"title": "t", "url": "https://x.y", "excerpts": ["e"]}])
+    src = _parallel(monkeypatch, tmp_path, wire)
+
+    first = src.search("rust async", n=5)
+    second = src.search("rust async", n=5)
+
+    assert len(wire.sent) == 1
+    assert first == second
+    assert cache._key("parallel", "rust async").exists()
+
+
+def test_parallel_failure_is_reported_through_the_aggregator(monkeypatch, tmp_path):
+    """A service error (here a 429) surfaces as an aggregator warning like any
+    other source's failure: the run does not crash and nothing is cached."""
+    wire = _ParallelWire(status=429, body={"detail": "rate limited"})
+    src = _parallel(monkeypatch, tmp_path, wire)
+
+    out = aggregate("topic", [src], n_per_source=5, timeout=10)
+
+    assert out["stats"]["sources_attempted"] == 1
+    assert out["stats"]["sources_succeeded"] == 0
+    assert any(w.startswith("parallel:") and "429" in w for w in out["warnings"])
+    assert not cache._key("parallel", "topic").exists()
+
+
+def test_parallel_jsonrpc_and_tool_errors_are_reported(monkeypatch, tmp_path):
+    """JSON-RPC carries both a protocol error and a tool failure under HTTP 200,
+    so neither is caught by raise_for_status. Both must still reach the
+    aggregator as a warning rather than passing as an empty result set."""
+    rpc = _ParallelWire(body={"jsonrpc": "2.0", "id": 1,
+                              "error": {"code": -32600, "message": "invalid request"}})
+    tool = _ParallelWire(body={"jsonrpc": "2.0", "id": 1, "result": {
+        "content": [{"type": "text", "text": "rate limit exceeded"}], "isError": True}})
+
+    for wire, expected in ((rpc, "invalid request"), (tool, "rate limit exceeded")):
+        out = aggregate("topic", [_parallel(monkeypatch, tmp_path, wire)], n_per_source=5,
+                        timeout=10)
+        assert out["stats"]["sources_succeeded"] == 0
+        assert any(expected in w for w in out["warnings"])
+        assert not cache._key("parallel", "topic").exists()
+
+
 def test_usage_ledger_is_fail_soft(monkeypatch, tmp_path, capsys):
     """A broken ledger path must warn and return - never raise into the paid
     call it observes (the api-ledger fork's fail-soft contract)."""
@@ -277,10 +672,26 @@ def test_usage_ledger_is_fail_soft(monkeypatch, tmp_path, capsys):
     # Point the ledger at a path whose parent is a FILE - mkdir will fail.
     blocker = tmp_path / "blocker"
     blocker.write_text("not a dir")
-    monkeypatch.setattr(usage, "USAGE_LOG", blocker / "usage.log")
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(blocker / "usage.log"))
 
     usage.log_call("research", "sonar-pro", 100, 200, 0.01)  # must not raise
     assert "could not record call" in capsys.readouterr().err
+
+
+def test_a_test_run_never_writes_the_real_usage_ledger(monkeypatch, tmp_path):
+    """Stubbed paid calls still reach usage.log_call. Before this, every suite run
+    added fake calls and fake cost to ~/.research-toolkit/usage.log."""
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    from scripts.research.lib import usage
+
+    real = Path.home() / ".research-toolkit" / "usage.log"
+    before = real.read_bytes() if real.exists() else b""
+
+    usage.log_call("research", "stub-model", 1, 2, 0.5)
+
+    after = real.read_bytes() if real.exists() else b""
+    assert after == before
+    assert "stub-model" in Path(os.environ["RESEARCH_USAGE_LOG"]).read_text()
 
 
 def test_perplexity_cost_estimate_known_and_unknown_models(monkeypatch, tmp_path):
@@ -301,7 +712,7 @@ def test_gemini_call_maps_response_and_uses_header_auth(monkeypatch, tmp_path):
     monkeypatch.setenv("GEMINI_API_KEY", "gem-test-key")
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
     from scripts.research.lib import gemini
-    monkeypatch.setattr("scripts.research.lib.usage.USAGE_LOG", tmp_path / "usage.log")
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(tmp_path / "usage.log"))
 
     fake_resp = MagicMock()
     fake_resp.status_code = 200
@@ -326,8 +737,9 @@ def test_gemini_call_maps_response_and_uses_header_auth(monkeypatch, tmp_path):
 
 
 def test_web_reader_unavailable_without_key(monkeypatch):
-    """No TAVILY_API_KEY -> read() returns {} without any network call."""
+    """No reader key -> read() returns {} without any network call."""
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", "/tmp/x")
     from scripts.research.lib import web_reader
 
@@ -344,7 +756,7 @@ def test_web_reader_caps_urls_and_truncates(monkeypatch, tmp_path):
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
     from scripts.research.lib import web_reader
 
-    monkeypatch.setattr("scripts.research.lib.usage.USAGE_LOG", tmp_path / "usage.log")
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(tmp_path / "usage.log"))
 
     long_text = "x" * (web_reader.MAX_EXTRACT_CHARS + 500)
     fake_resp = MagicMock()
@@ -388,3 +800,456 @@ def test_web_reader_caps_urls_and_truncates(monkeypatch, tmp_path):
 
     monkeypatch.setattr(web_reader.requests, "post", broken_post)
     assert web_reader.read(["https://a.example"]) == {}
+
+
+def _firecrawl_page(markdown, status_code=200, page_status=200):
+    """A fake /v2/scrape response: HTTP status plus the page's own statusCode."""
+    from unittest.mock import MagicMock
+
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.json.return_value = {
+        "success": status_code < 400,
+        "data": {"markdown": markdown, "metadata": {"statusCode": page_status}},
+    }
+    if status_code >= 400:
+        resp.raise_for_status.side_effect = requests.HTTPError(f"{status_code} error")
+    else:
+        resp.raise_for_status.return_value = None
+    return resp
+
+
+def _firecrawl_only(monkeypatch, tmp_path):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test-key")
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    from scripts.research.lib import web_reader
+
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(tmp_path / "usage.log"))
+    return web_reader
+
+
+def test_web_reader_current_reader_wins_when_both_keys_set(monkeypatch, tmp_path):
+    """With both keys set the current reader runs exactly as before, and
+    Firecrawl is never called, not even as a fallback when extraction fails."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test-key")
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    from scripts.research.lib import web_reader
+
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(tmp_path / "usage.log"))
+    assert web_reader.provider() == "tavily"
+
+    fake_resp = MagicMock()
+    fake_resp.json.return_value = {"results": [{"url": "https://a.example", "raw_content": "text"}]}
+    fake_resp.raise_for_status.return_value = None
+    called = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        called.append(url)
+        return fake_resp
+
+    monkeypatch.setattr(web_reader.requests, "post", fake_post)
+    assert web_reader.read(["https://a.example"]) == {"https://a.example": "text"}
+    assert called == [web_reader.API_URL]
+
+    def broken_post(url, json=None, headers=None, timeout=None):
+        called.append(url)
+        raise OSError("network down")
+
+    called.clear()
+    monkeypatch.setattr(web_reader.requests, "post", broken_post)
+    assert web_reader.read(["https://a.example"]) == {}
+    assert called == [web_reader.API_URL]
+
+
+def test_web_reader_firecrawl_when_only_its_key_is_set(monkeypatch, tmp_path):
+    """Only FIRECRAWL_API_KEY: one scrape per URL, same dedupe, cap and #194
+    marker, and the request names the toolkit only."""
+    web_reader = _firecrawl_only(monkeypatch, tmp_path)
+    assert web_reader.available() is True
+    assert web_reader.provider() == "firecrawl"
+
+    long_text = "x" * (web_reader.MAX_EXTRACT_CHARS + 500)
+    pages = {"https://a.example": long_text, "https://b.example": "short"}
+    calls = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        return _firecrawl_page(pages.get(json["url"], ""))
+
+    monkeypatch.setattr(web_reader.requests, "post", fake_post)
+
+    urls = ["https://a.example", "https://a.example", "https://b.example",
+            "https://c.example", "https://d.example", "not-a-url"]
+    out = web_reader.read(urls)
+
+    assert [c["json"]["url"] for c in calls] == [
+        "https://a.example", "https://b.example", "https://c.example"]
+    for c in calls:
+        assert c["url"] == "https://api.firecrawl.dev/v2/scrape"
+        assert c["headers"]["Authorization"] == "Bearer fc-test-key"
+        assert c["json"] == {
+            "url": c["json"]["url"],
+            "formats": ["markdown"],
+            "onlyMainContent": True,
+            "origin": "obsidian-second-brain",
+        }
+        assert c["timeout"] == web_reader.TIMEOUT
+
+    body = out["https://a.example"]
+    assert body.count("x") == web_reader.MAX_EXTRACT_CHARS
+    assert "TRUNCATED" in body
+    assert out["https://b.example"] == "short"
+    # An empty page is not returned as content.
+    assert "https://c.example" not in out
+
+    entry = json.loads((tmp_path / "usage.log").read_text().splitlines()[-1])
+    assert entry["provider"] == "firecrawl"
+    assert entry["urls_extracted"] == 2
+
+
+def test_web_reader_firecrawl_skips_failed_pages(monkeypatch, tmp_path):
+    """A page that errors, returns 5xx, is itself a 404, or comes back in an
+    unexpected shape is skipped; the other pages still come back and nothing
+    raises."""
+    from unittest.mock import MagicMock
+
+    web_reader = _firecrawl_only(monkeypatch, tmp_path)
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        target = json["url"]
+        if target == "https://a.example":
+            raise OSError("connection reset")
+        if target == "https://b.example":
+            return _firecrawl_page("", status_code=500)
+        if target == "https://c.example":
+            return _firecrawl_page("# Not Found", page_status=404)
+        return _firecrawl_page("page text")
+
+    monkeypatch.setattr(web_reader.requests, "post", fake_post)
+    assert web_reader.read(["https://a.example", "https://b.example", "https://c.example"]) == {}
+    assert web_reader.read(["https://a.example", "https://d.example"]) == {
+        "https://d.example": "page text"}
+
+    shapes = {
+        "https://e.example": {"data": ["not", "a", "dict"]},
+        "https://f.example": {"data": {"markdown": "text", "metadata": {"statusCode": "404"}}},
+        "https://g.example": {"data": {"markdown": 42}},
+    }
+
+    def odd_post(url, json=None, headers=None, timeout=None):
+        resp = MagicMock(status_code=200)
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = shapes[json["url"]]
+        return resp
+
+    monkeypatch.setattr(web_reader.requests, "post", odd_post)
+    assert web_reader.read(list(shapes)) == {}
+
+
+@pytest.mark.parametrize("status", [401, 402, 429])
+def test_web_reader_firecrawl_stops_on_key_or_account_error(monkeypatch, tmp_path, status):
+    """401, 402 and 429 are about the key or account, not the page: stop the
+    remaining requests and keep what was already read."""
+    web_reader = _firecrawl_only(monkeypatch, tmp_path)
+    sent = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        sent.append(json["url"])
+        if json["url"] == "https://a.example":
+            return _firecrawl_page("first page")
+        return _firecrawl_page("", status_code=status)
+
+    monkeypatch.setattr(web_reader.requests, "post", fake_post)
+    out = web_reader.read(["https://a.example", "https://b.example", "https://c.example"])
+    assert out == {"https://a.example": "first page"}
+    assert sent == ["https://a.example", "https://b.example"]
+
+
+class _TaplineWire(requests.adapters.BaseAdapter):
+    """Fake api.tapline.sh: canned answers per path; records each request."""
+
+    def __init__(self, routes=None, raise_exc=None):
+        super().__init__()
+        self.routes = routes or {}
+        self.raise_exc = raise_exc
+        self.sent = []
+
+    def send(self, request, **kwargs):
+        self.sent.append((request, kwargs))
+        if self.raise_exc:
+            raise self.raise_exc
+        path = requests.utils.urlparse(request.url).path
+        status, body = self.routes.get(path, (404, {"code": "not_found"}))
+        resp = requests.Response()
+        resp.status_code = status
+        resp._content = json.dumps(body).encode()
+        resp.headers["Content-Type"] = "application/json"
+        resp.url = request.url
+        resp.request = request
+        return resp
+
+    def close(self):
+        pass
+
+
+def _tapline(monkeypatch, tmp_path, wire, key="tpl-test-key", email=None):
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    from scripts.research.lib import tapline
+
+    if key:
+        monkeypatch.setenv("TAPLINE_API_KEY", key)
+    if email:
+        monkeypatch.setenv("RESEARCH_CONTACT_EMAIL", email)
+    else:
+        monkeypatch.delenv("RESEARCH_CONTACT_EMAIL", raising=False)
+    monkeypatch.setattr(source_config, "_CACHE", None)
+
+    def session():
+        sess = http.get_session(retries=0)
+        sess.mount("https://", wire)
+        return sess
+
+    monkeypatch.setattr(tapline, "_session", session)
+    tapline._youtube_comments_body.cache_clear()
+    return tapline
+
+
+_YT_SUBS = "/v1/youtube/videos/vid12345678/subtitles"
+_YT_META = "/v1/youtube/videos/vid12345678/metadata"
+_YT_COMMENTS = "/v1/youtube/videos/vid12345678/comments"
+
+
+def test_tapline_without_key_sends_nothing(monkeypatch, tmp_path):
+    """No TAPLINE_API_KEY: every fallback returns empty and no request is made."""
+    wire = _TaplineWire({_YT_SUBS: (200, {"transcript": "hello"})})
+    tapline = _tapline(monkeypatch, tmp_path, wire, key=None)
+
+    assert tapline.youtube_transcript("vid12345678") is None
+    assert tapline.youtube_metadata("vid12345678") is None
+    assert tapline.youtube_comments("vid12345678") == []
+    assert tapline.capture("https://x.com/a/status/1") is None
+    assert wire.sent == []
+
+
+def test_tapline_transcript_request_names_the_toolkit_only(monkeypatch, tmp_path):
+    """The transcript comes back as one line of text."""
+    wire = _TaplineWire({_YT_SUBS: (200, {"transcript": "hi everyone\n\nso recently\n"})})
+    tapline = _tapline(monkeypatch, tmp_path, wire, email="me@x.io")
+
+    monkeypatch.setenv("TRANSCRIPT_LANGUAGES", "ja, en")
+    assert tapline.youtube_transcript("vid12345678") == "hi everyone so recently"
+    request, kwargs = wire.sent[0]
+    assert request.url == (f"https://api.tapline.sh{_YT_SUBS}?subtitle_format=txt"
+                           "&language=ja&fallback_languages=en&fallback_languages=%2A")
+    assert request.headers["X-API-Key"] == "tpl-test-key"
+    assert request.headers["User-Agent"] == http.USER_AGENT_BASE
+    assert not any("me@x.io" in value for value in request.headers.values())
+    assert kwargs["timeout"] == http.DEFAULT_TIMEOUT
+
+
+@pytest.mark.parametrize("wire", [
+    _TaplineWire({_YT_SUBS: (500, {"code": "upstream"})}),
+    _TaplineWire({_YT_SUBS: (429, {"code": "rate_limited"})}),
+    _TaplineWire({_YT_SUBS: (200, ["not", "a", "dict"])}),
+    _TaplineWire(raise_exc=requests.ConnectionError("network down")),
+])
+def test_tapline_failure_is_silent(monkeypatch, tmp_path, capsys, wire):
+    """HTTP errors, odd bodies and network errors return empty and print nothing."""
+    tapline = _tapline(monkeypatch, tmp_path, wire)
+
+    assert tapline.youtube_transcript("vid12345678") is None
+    assert tapline.youtube_metadata("vid12345678") is None
+    assert tapline.youtube_comments("vid12345678") == []
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("seconds,expected", [
+    (3588, "PT59M48S"), (3600, "PT1H"), (3661, "PT1H1M1S"), (45, "PT45S"), (0, "PT0S"),
+    (None, None), ("59:48", None),
+])
+def test_tapline_duration_uses_the_data_api_format(seconds, expected):
+    from scripts.research.lib.tapline import _iso_duration
+
+    assert _iso_duration(seconds) == expected
+
+
+def test_youtube_metadata_and_comments_fall_back_only_without_google_key(monkeypatch, tmp_path):
+    """With no YOUTUBE_API_KEY, Tapline fills metadata and comments in the Data API shape."""
+    wire = _TaplineWire({
+        _YT_META: (200, {"title": "Talk", "channel": "Chan", "channel_id": "c1",
+                         "upload_date": "2023-11-23", "timestamp": 1700706468,
+                         "description": "d" * 900, "duration_string": "59:48",
+                         "duration": 3588, "view_count": 5, "like_count": 2,
+                         "comment_count": 1}),
+        _YT_COMMENTS: (200, {"total_count": 5104, "threads": [
+            {"comment": {"text": "great", "author": "@a", "like_count": 3}},
+            {"comment": {"text": "", "author": "@b"}},
+        ]}),
+    })
+    _tapline(monkeypatch, tmp_path, wire)
+    from scripts.research.lib import youtube
+
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    meta = youtube.get_video_metadata("vid12345678")
+    assert meta["title"] == "Talk"
+    assert (meta["published_at"], meta["duration"]) == ("2023-11-23T02:27:48Z", "PT59M48S")
+    assert meta["comment_count"] == 5104
+    assert len(meta["description"]) == 500
+    assert youtube.get_top_comments("vid12345678") == [
+        {"author": "@a", "text": "great", "like_count": 3}]
+    assert len(wire.sent) == 2
+
+    monkeypatch.setenv("YOUTUBE_API_KEY", "yt-key")
+    youtube.get_video_metadata("vid12345678")
+    youtube.get_top_comments("vid12345678")
+    assert len(wire.sent) == 2
+
+
+def _run_youtube_extract(monkeypatch, tmp_path, free_transcript, tapline_transcript):
+    from scripts.research import youtube_extract as ye
+
+    asked = []
+
+    def tapline_fallback(video_id):
+        asked.append(video_id)
+        return tapline_transcript
+
+    monkeypatch.setattr(ye.youtube, "get_transcript", lambda vid: free_transcript)
+    monkeypatch.setattr(ye.tapline, "youtube_transcript", tapline_fallback)
+    monkeypatch.setattr(ye.youtube, "get_video_metadata", lambda vid: {"title": "Talk"})
+    monkeypatch.setattr(ye.youtube, "get_top_comments", lambda vid, max_results=15: [])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(ye.grok, "call", lambda prompt, **kw: {
+        "text": "SUMMARY", "cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0})
+    saved = {}
+
+    def write_note(kind, title, fm, body):
+        saved["body"] = body
+        return tmp_path / "note.md"
+
+    monkeypatch.setattr(ye.vault, "write_note", write_note)
+    monkeypatch.setattr(ye.vault, "print_save_links", lambda path: None)
+    monkeypatch.setattr(ye.vault, "append_to_log", lambda line: None)
+    assert ye.main(["youtube_extract", "vid12345678"]) == 0
+    return asked, saved["body"]
+
+
+def test_youtube_free_transcript_wins(monkeypatch, tmp_path):
+    """When youtube-transcript-api returns a transcript, Tapline is never asked."""
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    asked, body = _run_youtube_extract(monkeypatch, tmp_path, "free text", "paid text")
+
+    assert asked == []
+    assert "extracted via youtube-transcript-api" in body
+
+
+def test_youtube_blocked_transcript_falls_back_to_tapline(monkeypatch, tmp_path):
+    """A blocked free fetch falls back to Tapline, and the preamble says so."""
+    monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path))
+    asked, body = _run_youtube_extract(monkeypatch, tmp_path, None, "paid text")
+
+    assert asked == ["vid12345678"]
+    assert "extracted via Tapline" in body
+
+
+def test_tapline_capture_reads_tiktok_facebook_and_x(monkeypatch, tmp_path):
+    """capture() reads TikTok, Facebook and X, and skips other URLs."""
+    wire = _TaplineWire({
+        "/v1/tiktok/video": (200, {
+            "transcript": "WEBVTT\n\n1\n00:00:00.240 --> 00:00:05.520\nYou have to\n\n"
+                          "00:00:07.200 --> 00:00:08.320\nbe a pilot\n",
+            "video": {
+            "description": "caption", "author": {"unique_id": "nasa"},
+            "create_time_utc": "2026-11-16T20:23:31Z", "transcript": ""}}),
+        "/v1/facebook/resolve": (200, {"ids": {"story_id": "S1"}}),
+        "/v1/facebook/posts/S1": (200, {"post": {
+            "text": "fb text", "author": {"name": "NASA"}, "created_at": "2026-12-02T21:23:09Z"}}),
+        "/v1/twitter/tweet": (200, {
+            "text": "x text https://t.co/abc", "author": {"handle": "eu"},
+            "created_at": "2026-10-14T18:28:26Z",
+            "entities": {"urls": [{"url": "https://t.co/abc", "expanded_url": "https://example.com/a"}]},
+            "article": {"title": "Art", "text": "long article"}}),
+    })
+    tapline = _tapline(monkeypatch, tmp_path, wire)
+
+    tt = tapline.capture("https://www.tiktok.com/@nasa/video/7708867568920038669")
+    assert (tt["platform"], tt["text"], tt["author"], tt["transcript"]) == (
+        "tiktok", "caption", "nasa", "You have to be a pilot")
+    fb = tapline.capture("https://www.facebook.com/NASA/posts/pfbid02abc")
+    assert (fb["platform"], fb["text"], fb["author"]) == ("facebook", "fb text", "NASA")
+    x = tapline.capture("https://x.com/eu/status/2110437592885854617")
+    assert (x["platform"], x["text"], x["article_text"]) == (
+        "x", "x text https://example.com/a", "long article")
+    assert all(r.headers["User-Agent"] == http.USER_AGENT_BASE for r, _ in wire.sent)
+
+    sent = len(wire.sent)
+    assert tapline.capture("https://www.linkedin.com/posts/someone_activity-1") is None
+    assert len(wire.sent) == sent
+
+
+def test_tapline_cli_without_key_exits_1_with_empty_stdout(monkeypatch, tmp_path, capsys):
+    wire = _TaplineWire()
+    tapline = _tapline(monkeypatch, tmp_path, wire, key=None)
+
+    assert tapline.main(["tapline", "https://x.com/eu/status/1"]) == 1
+    assert capsys.readouterr().out == ""
+    assert wire.sent == []
+
+
+def _ledger(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_tapline_logs_one_usage_entry_per_batch(monkeypatch, tmp_path):
+    """One ledger entry per top-level call, however many requests it made."""
+    ledger = tmp_path / "usage.log"
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(ledger))
+    wire = _TaplineWire({
+        "/v1/facebook/resolve": (200, {"ids": {"story_id": "S1"}}),
+        "/v1/facebook/posts/S1": (200, {"post": {"text": "fb text"}}),
+        _YT_SUBS: (200, {"transcript": "words"}),
+        _YT_META: (200, {"title": "Talk"}),
+    })
+    tapline = _tapline(monkeypatch, tmp_path, wire)
+
+    tapline.capture("https://www.facebook.com/NASA/posts/pfbid02abc")
+    tapline.capture("https://www.youtube.com/watch?v=vid12345678")
+    entries = _ledger(ledger)
+    assert [(e["command"], e["requests"], e["items_returned"]) for e in entries] == [
+        ("obsidian-ingest", 2, 1), ("obsidian-ingest", 3, 1)]
+    assert all(e["provider"] == "tapline" for e in entries)
+
+    monkeypatch.delenv("TAPLINE_API_KEY")
+    tapline.youtube_transcript("vid12345678")
+    assert len(_ledger(ledger)) == 2
+
+
+def test_youtube_without_tapline_key_matches_main(monkeypatch, tmp_path):
+    """No key and a blocked free fetch: no request, no ledger entry, same note as main."""
+    ledger = tmp_path / "usage.log"
+    monkeypatch.setenv("RESEARCH_USAGE_LOG", str(ledger))
+    wire = _TaplineWire({_YT_SUBS: (200, {"transcript": "paid text"})})
+    tapline = _tapline(monkeypatch, tmp_path, wire, key=None)
+    from scripts.research import youtube_extract as ye
+
+    monkeypatch.setattr(ye.youtube, "get_transcript", lambda vid: None)
+    monkeypatch.setattr(ye.youtube, "get_video_metadata", lambda vid: {"title": "Talk"})
+    monkeypatch.setattr(ye.youtube, "get_top_comments", lambda vid, max_results=15: [])
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(ye.grok, "call", lambda prompt, **kw: {
+        "text": "SUMMARY", "cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0})
+    saved = {}
+    monkeypatch.setattr(ye.vault, "write_note",
+                        lambda kind, title, fm, body: saved.update(body=body) or tmp_path / "n.md")
+    monkeypatch.setattr(ye.vault, "print_save_links", lambda path: None)
+    monkeypatch.setattr(ye.vault, "append_to_log", lambda line: None)
+
+    assert ye.main(["youtube_extract", "vid12345678"]) == 0
+    assert ye.tapline is tapline
+    assert wire.sent == []
+    assert _ledger(ledger) == []
+    assert "Transcript was extracted via youtube-transcript-api" in saved["body"]

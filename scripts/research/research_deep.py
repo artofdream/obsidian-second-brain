@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """/research-deep [topic] [--free] [--academic] - vault-first deep research.
 
 Paid flow (default when PERPLEXITY_API_KEY is set):
@@ -253,7 +257,7 @@ def run_paid_deep(topic: str) -> int:
     baseline = load_baseline(hits)
     print(f"[/research-deep] Found {len(hits)} relevant vault notes.", file=sys.stderr)
 
-    print("[/research-deep] Phase 2: identifying gaps via Perplexity (sonar-pro, fast)...", file=sys.stderr)
+    print("[/research-deep] Phase 2: identifying gaps via Perplexity...", file=sys.stderr)
     gap_prompt = GAP_PROMPT.format(topic=topic, today=today, baseline=baseline)
     try:
         gap_result = perplexity.call(gap_prompt, deep=False, max_tokens=2000, command="research-deep")
@@ -300,12 +304,13 @@ def run_paid_deep(topic: str) -> int:
 
     findings = "\n\n".join(findings_chunks) if findings_chunks else "(no findings - all targeted queries failed)"
 
-    # Phase 3.5 (optional): read the top sources in full via Tavily Extract, so
-    # synthesis sees actual page content instead of snippets. Skipped silently
-    # without TAVILY_API_KEY; never fatal.
+    # Phase 3.5 (optional): read the top sources via Tavily Extract, or Firecrawl
+    # scrape when only FIRECRAWL_API_KEY is set, so synthesis sees actual page
+    # content instead of snippets. Skipped silently without either key; never fatal.
     from .lib import web_reader
     if web_reader.available() and sources_collected:
-        print("[/research-deep] Phase 3.5: extracting full text of top sources (Tavily)...", file=sys.stderr)
+        print(f"[/research-deep] Phase 3.5: extracting full text of top sources "
+              f"({web_reader.provider().title()})...", file=sys.stderr)
         extracted = web_reader.read(sources_collected)
         if extracted:
             blocks = "\n\n".join(
@@ -327,8 +332,9 @@ def run_paid_deep(topic: str) -> int:
         findings=findings,
     )
     try:
-        # Use sonar-reasoning-pro for synthesis (follows instructions, supports markdown structure).
-        # sonar-deep-research has a hardcoded "10k-word academic narrative" that overrides our prompt.
+        # sonar-reasoning-pro maps to the `high` effort level in lib/perplexity.py. Under
+        # Sonar it was picked over sonar-deep-research, whose fixed "10k-word academic
+        # narrative" overrode this prompt.
         #
         # 16000, measured rather than guessed. For a reasoning model max_tokens is
         # the whole allowance, and the reasoning it spends is not itemized in

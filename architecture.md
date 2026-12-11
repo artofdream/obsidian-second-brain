@@ -10,8 +10,8 @@ Last reviewed against commit `ff0319c` (2026-06-05).
 
 obsidian-second-brain is a cross-CLI **skill** (not a plugin, not a hosted service) that turns any Obsidian vault into an AI-first second brain. One platform-neutral command source compiles to eight AI CLIs - Claude Code, Codex CLI, Gemini CLI, OpenCode, Antigravity, Hermes, Pi, Grok Bot - through a build-time adapter pattern. At runtime a slash command reads and writes the user's vault as plain markdown; commands shell out to Python helpers for anything deterministic (vault health, research fetches, codebase scans).
 
-- **49 commands**, grouped by `category:` frontmatter: vault 17, thinking 14, research 8, meta 10.
-- **47 commands are cross-platform.** Only `/obsidian-calendar` carries `exclude: [codex-cli, gemini-cli, opencode, hermes, pi, agent-skills, grok-bot]` because it depends on the Google Calendar MCP, so it ships on Claude Code only. The Codex / Gemini / OpenCode / Hermes / Pi / Agent Skills / Grok Bot builds ship 47.
+- **53 commands**, grouped by `category:` frontmatter: vault 19, thinking 14, research 8, meta 12.
+- **48 commands are cross-platform.** Only `/obsidian-calendar` carries `exclude: [codex-cli, gemini-cli, opencode, hermes, pi, agent-skills, grok-bot]` because it depends on the Google Calendar MCP, so it ships on Claude Code only. The Codex / Gemini / OpenCode / Hermes / Pi / Agent Skills / Grok Bot builds ship 48.
 - A research toolkit that is key-less by default (free public sources) and uses Grok + Perplexity + Gemini when keys are present.
 - An opt-in background agent plus optional user-scheduled agents.
 - MIT licensed.
@@ -38,7 +38,7 @@ The AI-first vault rule ties it all together: every note a command writes is des
 
 | Path | Role |
 |---|---|
-| `commands/` | 49 slash-command definitions, one `.md` each. The platform-neutral source and the product surface. |
+| `commands/` | 53 slash-command definitions, one `.md` each. The platform-neutral source and the product surface. |
 | `references/` | Shared specs the commands link to. `ai-first-rules.md` is the canonical, non-negotiable vault-write spec. |
 | `scripts/` | Python and Shell engine: build orchestrator, vault tooling, research toolkit, codebase scanner. |
 | `adapters/` | Platform translation layer. `lib.sh` plus one `adapter.sh` per CLI. |
@@ -53,7 +53,7 @@ The AI-first vault rule ties it all together: every note a command writes is des
 
 ```
 obsidian-second-brain/
-|-- commands/            # 45 command .md files (the source)
+|-- commands/            # 53 command .md files (the source)
 |-- references/          # ai-first-rules.md (canonical) + schemas + templates + bases/
 |-- scripts/             # build.sh, lib.sh, vault tooling, research/, architect_scan.py, ...
 |-- adapters/            # lib.sh + {claude-code,codex-cli,gemini-cli,opencode,hermes,pi,agent-skills,grok-bot}/adapter.sh
@@ -71,7 +71,7 @@ obsidian-second-brain/
 ```mermaid
 graph TD
   REF["references/<br/>specs (ai-first-rules.md = canonical)"]
-  CMD["commands/<br/>45 .md, platform-neutral source"]
+  CMD["commands/<br/>53 .md, platform-neutral source"]
   SCR["scripts/<br/>engine + research toolkit + build.sh"]
   ADP["adapters/<br/>lib.sh + 8 platform adapters"]
   HK["hooks/<br/>validate-ai-first, context loader, bg-agent"]
@@ -126,7 +126,7 @@ Every command that writes to a vault must follow `references/ai-first-rules.md`.
 - Confidence levels (`stated | high | medium | speculation`) where applicable.
 - Anti-fabrication and search-completeness are hard rules: never invent facts, never claim absence without an exhaustive search, mark unknowns as `TBD`.
 
-`ai-first-rules.md` also holds the per-type frontmatter schemas (daily, project, person, task, decision, devlog, review, research, adr, the thinking-tool types, agenda-snapshot, meeting, recurring-task, architecture-overview, architecture-module).
+`ai-first-rules.md` also holds the per-type frontmatter schemas (daily, project, person, task, decision, devlog, review, research, adr, the thinking-tool types, agenda-snapshot, meeting, recurring-task, workflow, corrections-log, architecture-overview, architecture-module).
 
 ---
 
@@ -134,7 +134,7 @@ Every command that writes to a vault must follow `references/ai-first-rules.md`.
 
 Lives under `scripts/research/`. One Python entry point per research command plus a `lib/` layer.
 
-- **Keyed mode:** Perplexity Sonar for web research, Grok (xAI Agent Tools API, default grok-4) for X and live search, Gemini File Search for vault-grounded NotebookLM queries.
+- **Keyed mode:** Perplexity's Agent API for web research, Grok (xAI Agent Tools API, default grok-4) for X and live search, Gemini File Search for vault-grounded NotebookLM queries. The Sonar model names in `.env` map to Perplexity effort levels in `lib/perplexity.py`.
 - **Free key-less mode:** when no Perplexity key is set, `/research` and `/research-deep` fall back to roughly ten free public sources (Wikipedia, HackerNews, arXiv, Reddit, Lobsters, dev.to, OpenAlex, Semantic Scholar, CrossRef, DuckDuckGo), plus Tavily/Brave when keyed via `scripts/research/lib/`, and Claude synthesizes the dossier. This removed the project's single biggest adoption barrier - the toolkit no longer hard-errors without a paid key.
 - **Other ingest:** `/youtube` (transcript via `youtube-transcript-api`), `/podcast` (RSS via `feedparser`).
 
@@ -150,20 +150,22 @@ Crew is the one command that runs without a vault. `scripts/crew.py` is a single
 
 - **Storage.** One markdown file per day (`YYYY-MM-DD.md`, one line per job: time, agent, area, outcome, evidence) and one `lessons.md` table. The folder is `--dir`, then `CREW_DIR`, then the saved setup, then the vault's `wiki/team/`, then `~/crew`.
 - **Writes.** Every write takes a sidecar lock (`.crew.lock`) and replaces the file atomically. Inputs are cleaned to one line, `|` is replaced, and `<` / `>` are escaped so a record cannot forge a marker.
-- **Reads.** `show --new` keeps a cursor per agent and session under `.crew-readers/`. It returns the newest 50 unread records and counts the older ones. Every read starts with a records-not-instructions header.
+- **Reads.** `show --new` keeps a cursor per agent and session under `.crew-readers/`. It returns the newest 50 job records from other agents, then open lessons for the reader, and counts older job records. Kept and dropped lessons stay out of `--new`. Hook reads stay under the host size limit (9,000 characters for Claude Code and Cursor, 5,000 for Codex) and print nothing when there is nothing new. Cursor prints `{}` in that case, because it parses hook stdout as JSON and empty output does not parse. Open lessons that do not fit are named by ID, and `show --id` prints one in full. Once a day a hook read deletes cursors that no read has used for 30 days. Every read starts with a records-not-instructions header.
 - **Setup.** `/crew setup` copies the helper to `~/.config/crew/`, then merges read hooks: Claude Code and Codex on `SessionStart` + `UserPromptSubmit`, Cursor on `sessionStart` + `postToolUse` (`additional_context` JSON). It replaces only hook commands it recorded itself and only its own marked rules sections. Grok Bot gets a profile block to paste.
-- **Lessons.** A lesson stays `open` until a human runs `keep` or `drop`. `keep` writes a marked section into that agent's rules file (`CLAUDE.md`, `AGENTS.md`, `crew.mdc`, or the Grok Bot profile draft).
+- **Lessons.** A lesson stays `open` until a human runs `keep` or `drop`. `keep` writes a marked section into that agent's rules file (`CLAUDE.md`, `AGENTS.md`, `crew.mdc`, or the Grok Bot profile draft). `archive` moves decided lessons to `lessons-archive.md`. New IDs count both files, so an ID is never reused.
 - **No loop.** Crew starts no scheduler, daemon, or message sender. Agents read the log when their own hooks fire.
 
 ---
 
 ## Hooks (Claude Code)
 
-Hooks enforce the rules mechanically instead of relying on the model to remember them. They are Claude Code specific - the other CLIs have no hook system, so there the AI-first rule rests on the in-body command instructions.
+Hooks enforce the rules mechanically instead of relying on the model to remember them. `hooks/hooks.json` registers them for Claude Code. Codex has the same `PreToolUse` / `PostToolUse` events: `scripts/setup_codex_hooks.py` registers the validator (after `apply_patch`) and the vault-first reminder (before `Bash`) in `~/.codex/hooks.json`. Cursor runs Claude Code hooks, the plugin's `hooks/hooks.json` included, while its Third-Party Imports setting is on (the default), mapping `Bash` to `Shell` and `Write`/`Edit` to `Write`; the reminder reads `Shell` like `Bash`. Without the plugin, `scripts/setup_cursor_hooks.py` registers the validator (after `Write`) and the reminder (before `Shell`) in Cursor's own `~/.cursor/hooks.json`; it writes nothing when the plugin is installed, as Cursor would then run both. On hosts with no hook wiring, the AI-first rule rests on the in-body command instructions and `scripts/check_notes.py`.
 
-- **`validate-ai-first.sh`** (`PostToolUse` on Write/Edit). Warns when a vault markdown write is missing AI-first frontmatter or the `## For future agent` preamble. Check 5 is the substitution-character gate (em-dash, curly quotes, Unicode math).
+- **`vault-first-nudge.sh`** (`PreToolUse` on Grep/Glob/Bash). Reminds the agent to use OSB search over plain grep in the vault, and, when a shell command writes a note, that the write-time check did not run on it. Warn-only.
+- **`validate-ai-first.sh`** (`PostToolUse` on Write/Edit; `apply_patch` in Codex). Warns when a vault markdown write is missing AI-first frontmatter or the `## For future agent` preamble. Check 5 is the substitution-character gate (em-dash, curly quotes, Unicode math).
 - **`load_vault_context.py`** (`SessionStart`). Injects `_CLAUDE.md` / `index.md` / recent log once per session so commands do not re-read the operating manual every turn.
 - **`obsidian-bg-agent.sh`** (`PostCompact`, opt-in). On context compaction it spawns a headless `claude -p` in the vault to propagate the session summary into notes. Ships inert; arms only with `OBSIDIAN_BG_AGENT_ENABLED=1`. It only adds or updates - never deletes, archives, or merges.
+- **`obsidian-idle-save.sh`** (`Stop` + `SessionEnd`, opt-in). After a reply, if the chat stays quiet for 5 minutes, or when the chat ends, it spawns a headless `claude -p` in the vault that saves the new turns since the last save, the way `/obsidian-save` would. Only what was said reaches the model, redacted. Ships inert; arms only with `OBSIDIAN_IDLE_SAVE_ENABLED=1`. Same tool limits as the PostCompact agent.
 
 ---
 
@@ -207,3 +209,9 @@ Background path: on context compaction the opt-in PostCompact hook runs a headle
 5. **Propagate everything.** Every write updates linked notes, the index, and the operation log.
 6. **Safe by default.** The background agent is opt-in and additive-only; `dist/` is regenerated, not edited; refresh-style commands (`/obsidian-architect`) use sentinel markers so re-runs never clobber hand edits.
 7. **The vault compounds.** More writing means more context, which makes the AI a more capable partner over time.
+
+<!-- author-credit -->
+
+---
+
+From [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain), created by Eugeniu Ghelbur (AI Automation Engineer working on agent memory). Questions or consulting: [LinkedIn](https://www.linkedin.com/in/eugeniu-ghelbur/) or [e.ghelbur@gmail.com](mailto:e.ghelbur@gmail.com). More: [The AI Operator](https://theaioperator.io/?utm_source=github&utm_medium=file-credit) | [X](https://x.com/eugeniu_ghelbur) | [GitHub](https://github.com/eugeniughelbur). MIT license.
