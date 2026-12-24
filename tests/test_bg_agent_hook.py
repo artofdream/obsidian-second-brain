@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -161,6 +162,52 @@ def test_early_exit_is_logged_not_silent(tmp_path):
     assert "no_summary" in statuses, "a decision not to propagate must be recorded"
 
 
+def test_subagent_compaction_does_not_repeat_the_main_summary(tmp_path):
+    """A subagent compaction also fires PostCompact, with the main session's
+    transcript_path, so the hook used to propagate the main summary again."""
+    vault = tmp_path / "vault"; vault.mkdir()
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"isCompactSummary": True,
+                    "message": {"content": "shipped the widget"}}) + "\n",
+        encoding="utf-8",
+    )
+    env = {"OBSIDIAN_VAULT_PATH": str(vault), "OBSIDIAN_BG_AGENT_ENABLED": "1"}
+    main = {"transcript_path": str(transcript)}
+
+    _run_hook(json.dumps({**main, "agent_id": "a1b2c3", "agent_type": "general-purpose"}),
+              env, tmp_path)
+    assert [e["status"] for e in _read_run_log(vault)] == ["subagent_compaction"]
+    assert not (tmp_path / "claude-invocation.txt").exists()
+
+    # agent_type alone means a main session started with --agent; that one runs.
+    _run_hook(json.dumps({**main, "agent_type": "reviewer"}), env, tmp_path)
+    assert "starting" in [e["status"] for e in _read_run_log(vault)]
+
+
+def test_new_summary_comes_from_stdin_not_the_stale_transcript(tmp_path):
+    """When PostCompact fires, the transcript may not hold the new summary yet;
+    its newest entry is then from the previous compaction."""
+    vault = tmp_path / "vault"; vault.mkdir()
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"isCompactSummary": True, "message": {"content": "OLD-SUMMARY"}}) + "\n",
+        encoding="utf-8",
+    )
+    _run_hook(json.dumps({"transcript_path": str(transcript),
+                          "compact_summary": "NEW-SUMMARY,\nsecond line"}), {
+        "OBSIDIAN_VAULT_PATH": str(vault), "OBSIDIAN_BG_AGENT_ENABLED": "1",
+    }, tmp_path)
+    record = tmp_path / "claude-invocation.txt"
+    for _ in range(50):
+        if record.exists() and record.read_text(encoding="utf-8").strip():
+            break
+        time.sleep(0.1)
+    body = record.read_text(encoding="utf-8")
+    assert "NEW-SUMMARY,\nsecond line" in body
+    assert "OLD-SUMMARY" not in body
+
+
 def test_project_hints_injected_only_when_opted_in(tmp_path):
     vault = tmp_path / "vault"; vault.mkdir()
     project = tmp_path / "project"; project.mkdir()
@@ -273,3 +320,86 @@ def test_summary_reaches_the_prompt_fenced_as_untrusted_data(tmp_path):
         "the standing instructions are inside the fence, so the agent is told to "
         "treat its own orders as untrusted data"
     )
+
+
+def _write_summary(path: Path, text: str) -> str:
+    path.write_text(
+        json.dumps({"isCompactSummary": True, "message": {"content": text}}) + "\n",
+        encoding="utf-8",
+    )
+    return json.dumps({"transcript_path": str(path)})
+
+
+def _stub_env(tmp_path: Path, vault: Path) -> dict:
+    """A stub `claude` that keeps every prompt it is given and takes a second,
+    so runs can overlap."""
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    stub = stub_dir / "claude"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'cat > "{prompts.as_posix()}/$$.txt"\n'
+        "sleep 1\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    return {
+        **os.environ,
+        "PATH": f"{stub_dir}:{os.environ['PATH']}",
+        "TMPDIR": str(tmpdir),
+        "OBSIDIAN_VAULT_PATH": str(vault),
+        "OBSIDIAN_BG_AGENT_ENABLED": "1",
+    }
+
+
+def _fire(stdin: str, env: dict) -> str:
+    """Run the hook and return its stderr without waiting for the background run.
+
+    The background run inherits the hook's stdio, so with pipes `subprocess.run`
+    would block until it ends and two runs could never overlap.
+    """
+    errors = Path(env["TMPDIR"]) / "stderr.txt"
+    with errors.open("w", encoding="utf-8") as err:
+        subprocess.run([BASH, str(HOOK)], input=stdin, env=env, text=True,
+                       stdout=subprocess.DEVNULL, stderr=err, timeout=30)
+    return errors.read_text(encoding="utf-8")
+
+
+def _wait_completed(vault: Path, count: int) -> list[dict]:
+    entries: list[dict] = []
+    for _ in range(100):
+        entries = _read_run_log(vault)
+        if sum(e["status"] == "completed" for e in entries) >= count:
+            break
+        time.sleep(0.1)
+    return entries
+
+
+def test_overlapping_runs_each_get_their_own_prompt(tmp_path):
+    """BSD mktemp replaces only trailing Xs, so on macOS "XXXXXX.txt" was one
+    fixed path and the second overlapping run got no prompt."""
+    vault = tmp_path / "vault"; vault.mkdir()
+    env = _stub_env(tmp_path, vault)
+
+    first = _fire(_write_summary(tmp_path / "a.jsonl", "SUMMARY-A"), env)
+    second = _fire(_write_summary(tmp_path / "b.jsonl", "SUMMARY-B"), env)
+    entries = _wait_completed(vault, 2)
+
+    assert first == "" and second == ""
+    order = [e["status"] for e in entries]
+    assert order[:2] == ["starting", "starting"], "the runs did not overlap"
+    assert [e["exit_code"] for e in entries if e["status"] == "completed"] == [0, 0]
+    prompts = [p.read_text(encoding="utf-8") for p in (tmp_path / "prompts").iterdir()]
+    assert sorted("SUMMARY-A" in p for p in prompts) == [False, True]
+    assert sorted("SUMMARY-B" in p for p in prompts) == [False, True]
+
+
+def test_mktemp_template_ends_in_its_xs():
+    """The overlap test only fails on BSD mktemp; this one also guards on Linux CI."""
+    templates = re.findall(r'mktemp[^"\n]*"([^"]+)"', HOOK.read_text(encoding="utf-8"))
+    assert templates, "no mktemp call found"
+    assert all(t.endswith("XXXXXX") for t in templates), templates

@@ -6,6 +6,7 @@ triggers_de: ["Vault exportieren", "eine Vault-Momentaufnahme erstellen", "Vault
 triggers_es: ["exporta el vault", "haz una foto del vault", "vuelca el vault", "exportación del vault"]
 triggers_pt: ["exporte o vault", "gere um snapshot do vault", "despeje o vault", "exportação do vault"]
 triggers_ru: ["экспортируй хранилище", "сделай снимок хранилища", "выгрузи заметки", "экспорт хранилища"]
+triggers_ko: ["보관함 내보내기", "볼트 스냅샷 만들어줘", "노트 전체 덤프해줘", "보관함 익스포트해줘"]
 triggers_zh: ["导出知识库", "给知识库做个快照", "把笔记导成 JSON", "生成 OKF 知识包", "导出一份可移植的数据"]
 ---
 
@@ -60,7 +61,7 @@ The optional argument is the format: `json` (default), `markdown`, or `okf`.
    ```bash
    uv run --directory "SKILL_ROOT" scripts/export_okf.py --path "<vault path from _CLAUDE.md>"
    ```
-   It writes an OKF v0.1 bundle to `_export/okf/`: every note becomes an OKF concept doc (frontmatter `type` [required] / `title` / `description` / `resource` [only when the note has a real source URL] / `tags` / ISO-8601 `timestamp`; `[[wikilinks]]` converted to relative-path markdown links), plus a generated `index.md` (progressive disclosure) and a copied `log.md`. The vault's richer AI-first body (incl. the `## For future agent` preamble) is preserved - OKF is minimally opinionated, so the extra content rides along. This makes the vault "OKF v0.1 compatible" without changing how it works natively.
+   It writes an OKF v0.2 bundle to a `<vault name>-okf/` folder next to the vault, never inside it: a bundle inside the vault is a second copy of every note, and an agent that searches files directly can cite the frozen copy as current. Pass `--out <folder>` to choose another place. Every note becomes an OKF concept doc (frontmatter `type` [required] / `title` / `description` / `resource` [only when the note has a real source URL] / `tags` / `generated: {by, at}`; `[[wikilinks]]` converted to relative-path markdown links), plus a generated `index.md` (progressive disclosure) and a copied `log.md`. The vault's richer AI-first body (incl. the `## For future agent` preamble) is preserved - OKF is minimally opinionated, so the extra content rides along. This makes the vault "OKF v0.2 compatible" without changing how it works natively. Report the bundle path the script prints.
 
 5. Append to the operation log: if `Logs/` exists write `**HH:MM** - export | Vault snapshot exported (format, N notes)` to `Logs/YYYY-MM-DD.md`; otherwise append `## [YYYY-MM-DD] export | Vault snapshot exported (format, N notes)` to `log.md`
 
