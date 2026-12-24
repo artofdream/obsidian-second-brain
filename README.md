@@ -349,7 +349,7 @@ Shared agent memory isn't new. What Crew adds is the three parts above.
 | `/obsidian-save` | Saves everything from the conversation -- decisions, tasks, people, ideas |
 | `/obsidian-ingest` | Ingest a URL, file, or resumable folder batch (text, PDFs, `.docx`/`.doc`/`.odt` via LibreOffice, audio, images). The vault REWRITES itself. 5-15 pages touched per source. |
 | `/obsidian-synthesize` | Auto-finds patterns across sources and writes synthesis pages |
-| `/obsidian-reconcile` | Finds contradictions and resolves them. The vault maintains its own truth. |
+| `/obsidian-reconcile` | Finds contradictions and resolves them. The vault maintains its own truth. Add `--report-only` to list them with both quotes and change nothing. |
 | `/obsidian-checkin` | Asks you whether old people and project notes still hold. Shows what each says, re-asks until you answer, saves the news. |
 | `/obsidian-export` | Clean JSON/markdown snapshot any AI tool can read |
 | `/obsidian-daily` | Creates or updates today's daily note |
@@ -1099,7 +1099,7 @@ cd ~/.claude/skills/obsidian-second-brain && git pull
 On Linux/macOS: nothing else to run - slash commands are symlinked so they pick up the new files automatically. On Windows: also run `bash update.sh` to refresh the copied command files. Restart Claude Code after either path. See [CHANGELOG.md](CHANGELOG.md) for what's in each release.
 
 ### Where do I file issues or feature requests?
-Command reference: https://eugeniughelbur.github.io/obsidian-second-brain/ - every command, with the plain-language phrases that trigger it in English, German, Spanish, Portuguese, Russian and Simplified Chinese.
+Command reference: https://eugeniughelbur.github.io/obsidian-second-brain/ - every command, with the plain-language phrases that trigger it in English, German, Spanish, Portuguese, Russian, Simplified Chinese and Korean.
 
 Retrieval benchmark: [scripts/eval/BENCHMARK.md](scripts/eval/BENCHMARK.md) - a reproducible 300-note synthetic corpus and four query sets, so the search numbers are something you can run yourself rather than something this README claims. It also scores OSB on LongMemEval, a public benchmark of long-term chat memory, with `uv run python scripts/eval/longmemeval_bench.py`. That run needs no API keys and costs nothing. To test search on your own real queries, set `OSB_SEARCH_LOG=1`: it logs each query to a local file outside the vault, never note content, and `scripts/eval/search_log_to_cases.py` turns the log into draft test cases.
 

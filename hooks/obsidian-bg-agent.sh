@@ -79,6 +79,15 @@ log_run() {
     || printf '{"run_id":"%s","status":"_log_run_error","for":"%s"}\n' "$RUN_ID" "$status" >> "$file"
 }
 
+# A subagent compaction fires PostCompact too, but its transcript_path is the main
+# session's, so the lookup below would find the main summary and propagate it
+# again. agent_id is only set inside a subagent. Checked before the lock, so a
+# subagent never makes a real compaction lose to lock_contention.
+INPUT=$(cat)
+if [[ -n "$(printf '%s' "$INPUT" | jq -r '.agent_id // ""' 2>/dev/null || true)" ]]; then
+  log_run "subagent_compaction"; exit 0
+fi
+
 # --- Burst-dedup lock --------------------------------------------------------
 # Two sessions compacting within seconds of each other fire two hooks at the
 # same vault. A short-TTL lock drops the second. The trap releases on hook exit,
@@ -95,18 +104,20 @@ fi
 touch "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
 
-# PostCompact stdin includes `transcript_path`; the compaction summary itself
-# is written into the transcript JSONL as entries with `isCompactSummary: true`.
-# We read the most recent one here.
-INPUT=$(cat)
-TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // ""' 2>/dev/null || true)
-if [[ -z "$TRANSCRIPT" || ! -f "$TRANSCRIPT" ]]; then
-  log_run "no_transcript"; exit 0
+# The new summary arrives on stdin as `compact_summary`. Prefer it: when this hook
+# fires, the new summary may not be in the transcript yet, and then the newest entry
+# there is from the previous compaction (or missing on the first one). Claude Code versions
+# that do not send the field fall back to the transcript's `isCompactSummary` entry.
+SUMMARY=$(printf '%s' "$INPUT" | jq -r '.compact_summary // ""' 2>/dev/null || true)
+if [[ -z "$SUMMARY" ]]; then
+  TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // ""' 2>/dev/null || true)
+  if [[ -z "$TRANSCRIPT" || ! -f "$TRANSCRIPT" ]]; then
+    log_run "no_transcript"; exit 0
+  fi
+  # Stream the JSONL (transcripts can be 100MB+). base64-encode each match so the
+  # multi-line content stays on one line, then decode the most recent one.
+  SUMMARY=$(jq -rc 'select(.isCompactSummary == true) | .message.content // "" | @base64' "$TRANSCRIPT" 2>/dev/null | tail -n 1 | base64 -d 2>/dev/null || true)
 fi
-
-# Stream the JSONL (transcripts can be 100MB+). base64-encode each match so the
-# multi-line content stays on one line, then decode the most recent one.
-SUMMARY=$(jq -rc 'select(.isCompactSummary == true) | .message.content // "" | @base64' "$TRANSCRIPT" 2>/dev/null | tail -n 1 | base64 -d 2>/dev/null || true)
 if [[ -z "$SUMMARY" ]]; then
   log_run "no_summary"; exit 0
 fi
@@ -133,7 +144,11 @@ fi
 # path as a symlink, since macOS does not enable protected_symlinks.
 BG_LOG="${TMPDIR:-/tmp}/obsidian-bg-agent-$(id -u).log"
 ( umask 077; : >> "$BG_LOG" ) 2>/dev/null || true
-PROMPT_FILE=$(mktemp "${TMPDIR:-/tmp}/obsidian-bg-XXXXXX.txt")
+# The Xs must come last: BSD mktemp (macOS) substitutes only trailing Xs, so
+# "XXXXXX.txt" was one fixed path and an overlapping run got no prompt.
+if ! PROMPT_FILE=$(mktemp "${TMPDIR:-/tmp}/obsidian-bg-XXXXXX"); then
+  log_run "tmpfile_failed"; exit 0
+fi
 
 cat > "$PROMPT_FILE" << HEADER
 You are an autonomous Obsidian vault agent. The Claude session was just compacted.

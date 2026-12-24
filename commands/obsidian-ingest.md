@@ -6,6 +6,7 @@ triggers_de: ["diese Quelle übernehmen", "diesen Artikel hinzufügen", "das imp
 triggers_es: ["haz una ingesta de esta fuente", "añade este artículo", "importa esto", "absorbe esto", "mete esto al vault", "procesa esta fuente"]
 triggers_pt: ["ingira esta fonte", "adicione este artigo", "importe isto", "absorva isto"]
 triggers_ru: ["добавь этот источник", "добавь эту статью", "импортируй это", "добавь это в базу знаний"]
+triggers_ko: ["이 자료 흡수해줘", "이 글 추가해줘", "이거 가져와서 정리해", "지식 베이스에 넣어줘", "이 자료 볼트에 흡수해줘", "문서 내용으로 엔티티 노트 갱신해줘", "새 소스 인제스트해줘", "관련 노트들 업데이트해줘"]
 triggers_zh: ["把这篇文章纳入知识库", "导入这份资料", "用这个来源更新我的笔记", "消化这份材料"]
 ---
 
@@ -34,7 +35,7 @@ Examples: `/obsidian-ingest First-Brain/ --preview`, `/obsidian-ingest Sources/ 
    uv run --directory "SKILL_ROOT" scripts/ingest_batch.py --vault "VAULT" complete
    ```
    Supply JSON on stdin containing exactly `source_path`, the planned `source_file_hash`, and the actual `raw_path`. Pass the same `--raw-root` for a custom route. Use JSON stdin, not shell-interpolated source text. The helper verifies unchanged source bytes and an existing published raw capture. It records the agent's completion attestation, not semantic extraction quality. On failure, missing capabilities, changed source bytes, or pending/declined required approvals, do not call `complete`; report the unfinished work and retain any published capture. Stop on unresolved approval. Never change an original to restore its hash.
-5. Stop after the selected batch (or earlier for extraction/session limits) and report discovered, excluded, skipped unchanged, completed this run, failed, blocked, and pending sources, plus remaining work. Repeat the same folder command for the next batch or to retry unfinished work after an interrupted session has stopped. No resume or retry flag is needed. Unresolved proposals are regenerated against current pages. Sources blocked by read permissions are reconsidered only after permission is granted. A repeatedly failing source may need to be fixed, explicitly excluded, or handled separately to allow later batches to advance.
+5. Stop after the selected batch (or earlier for extraction/session limits) and report discovered, excluded, skipped unchanged, completed this run, failed, blocked, and pending sources, any unreadable captures, plus remaining work. Repeat the same folder command for the next batch or to retry unfinished work after an interrupted session has stopped. No resume or retry flag is needed. Unresolved proposals are regenerated against current pages. Sources blocked by read permissions are reconsidered only after permission is granted. A repeatedly failing source may need to be fixed, explicitly excluded, or handled separately to allow later batches to advance.
 
 ### Completion format and recovery
 
@@ -48,7 +49,7 @@ The helper appends one hidden completion comment to the existing operation log, 
 
 The timestamp orders receipts across legacy and daily logs. Only the latest receipt for a source, matching current source bytes and an existing raw capture, permits skipping. Sources without a matching completion receipt remain eligible, even if already captured. Failed processing and pending approvals are described in the normal report; no started, failed, blocked, or approval states are persisted by the helper. New log notes receive AI-first frontmatter and a preamble.
 
-A torn final comment is ignored. Malformed complete comments or exclusion configuration cause a visible error rather than silently skipping work. If completion history is removed, completion is unknown: re-ingest using raw deduplication. Legacy captures without byte-hash metadata still follow normal ingest deduplication. Older experimental `ingest-progress` entries are not completion receipts; sources using them are safely reprocessed with raw deduplication.
+A torn final comment is ignored. Malformed complete comments or exclusion configuration cause a visible error rather than silently skipping work. A raw note whose frontmatter cannot be parsed does not stop the plan: it is listed under `unreadable_captures` with its path and the parser error, and it is never matched as a reusable capture. Name each one in the report. Do not edit it, because `raw/` is immutable; a source whose only capture is unreadable is planned again and step 5 deduplication applies. If completion history is removed, completion is unknown: re-ingest using raw deduplication. Legacy captures without byte-hash metadata still follow normal ingest deduplication. Older experimental `ingest-progress` entries are not completion receipts; sources using them are safely reprocessed with raw deduplication.
 
 Run only one folder ingestion per vault at a time. This minimal helper has no active-session tracking or locking and cannot detect another running ingestion. Source protection and sequential processing are agent instructions, not a filesystem sandbox. No completion record provides transactional rollback; see the batch-history recipe in `references/write-rules.md`.
 
@@ -204,6 +205,8 @@ The vault should be DIFFERENT after every ingest - not just bigger. Pages that e
 ---
 
 **AI-first rule:** Every note created or updated by this command MUST follow `references/ai-first-rules.md` - `## For future agent` preamble, rich frontmatter (`type`, `date`, `tags`, `ai-first: true`, plus type-specific fields), recency markers per external claim, mandatory `[[wikilinks]]` for every person/project/concept referenced, sources preserved verbatim with URLs inline, and confidence levels where applicable. If that path does not resolve from your working directory, search upward for it; if you still cannot read it, say so before writing rather than producing a note that silently skips the rule. The vault is for future agent retrieval - not human reading.
+
+**Applies-when:** if a note you write holds something a future task should respect (a rule, constraint, preference, decision, known failure, or a number someone will ask about), give it an `applies-when` frontmatter list. The rules are in `references/ai-first-rules.md` under Rule 3. Write each item from the note's own content, as a task or question a person would bring, in their words rather than the note's.
 
 **Anti-fabrication:** Search exhaustively before claiming any note, person, or file is absent - false absence is the most common failure mode - and never invent facts, entities, or dates (mark unknowns as `TBD`). See the anti-fabrication and search-completeness hard rules in `references/ai-first-rules.md`.
 
