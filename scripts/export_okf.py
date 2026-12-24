@@ -275,6 +275,83 @@ def default_out(vault: pathlib.Path) -> pathlib.Path:
     return v.parent / f"{v.name}-okf"
 
 
+def _case_insensitive_fs(path: pathlib.Path) -> bool:
+    """True when path's filesystem treats names that differ only by case as one.
+
+    pathlib on POSIX compares case-sensitively, and resolve() keeps the spelling
+    it was given. macOS vaults usually sit on a case-insensitive volume, so the
+    --out guards have to ask the filesystem rather than trust string equality.
+    """
+    for probe in (path, *path.parents):
+        try:
+            if not probe.exists():
+                continue
+        except OSError:
+            continue
+        name = probe.name
+        swapped_name = name.swapcase()
+        if not name or swapped_name == name:
+            continue
+        swapped = probe.with_name(swapped_name)
+        try:
+            if not swapped.exists():
+                return False
+            if probe.samefile(swapped):
+                return True
+        except OSError:
+            return False
+        # Some case-insensitive layers report a different inode per spelling.
+        # If the parent lists only one spelling, the two names are still one entry.
+        try:
+            names = [p.name for p in probe.parent.iterdir()]
+        except OSError:
+            return False
+        folded = name.casefold()
+        return sum(1 for n in names if n.casefold() == folded) == 1
+    return False
+
+
+def _same_path(left: pathlib.Path, right: pathlib.Path, ignore_case: bool = False) -> bool:
+    """True when left and right name the same existing location."""
+    if left == right:
+        return True
+    try:
+        if left.exists() and right.exists() and left.samefile(right):
+            return True
+    except OSError:
+        pass
+    return ignore_case and str(left).casefold() == str(right).casefold()
+
+
+def _parts_under(path: pathlib.Path, root: pathlib.Path, ignore_case: bool = False):
+    """Relative parts of path under root, or None when path is outside root.
+
+    Path.relative_to is case-sensitive on POSIX, so a spelling mismatch raises
+    even when path is inside root on a case-insensitive filesystem.
+    """
+    try:
+        return path.relative_to(root).parts
+    except ValueError:
+        pass
+    if ignore_case:
+        path_parts, root_parts = path.parts, root.parts
+        n = len(root_parts)
+        if (len(path_parts) >= n
+                and tuple(p.casefold() for p in path_parts[:n])
+                == tuple(p.casefold() for p in root_parts)):
+            return path_parts[n:]
+    parts: list[str] = []
+    current = path
+    while not _same_path(current, root, ignore_case):
+        parent = current.parent
+        if parent == current:
+            return None
+        parts.append(current.name)
+        current = parent
+    parts.reverse()
+    return tuple(parts)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--path", required=True)
@@ -293,21 +370,20 @@ def main():
         if not out.is_absolute():
             out = vault / out
     vault_abs, out_abs = vault.resolve(), out.resolve()
-    if out_abs == vault_abs:
+    ignore_case = _case_insensitive_fs(vault_abs)
+    if _same_path(out_abs, vault_abs, ignore_case):
         print("--out cannot be the vault itself: the bundle would overwrite every note",
               file=sys.stderr)
         sys.exit(1)
-    try:
-        out_parts = out_abs.relative_to(vault_abs).parts
-    except ValueError:
-        out_parts = None  # outside the vault: none of our own output to skip
-    else:
+    out_parts = _parts_under(out_abs, vault_abs, ignore_case)
+    if out_parts is not None:
         print(f"WARNING: {out} is inside the vault, so every note will exist there twice. "
               f"An agent that searches files directly can cite the frozen copy. "
               f"Leave out --out to write next to the vault instead.", file=sys.stderr)
 
-    def _in_out(parts) -> bool:
-        return out_parts is not None and tuple(parts[:len(out_parts)]) == out_parts
+    def _in_out(path) -> bool:
+        return (out_parts is not None
+                and _parts_under(path.resolve(), out_abs, ignore_case) is not None)
 
     # 1) collect notes (relative path -> (src_file, fm, body, malformed))
     notes = {}
@@ -315,7 +391,7 @@ def main():
         rel = f.relative_to(vault)
         if _skipped(rel.parts):
             continue
-        if _in_out(rel.parts):
+        if _in_out(f):
             continue
         # The vault's own root index.md is navigation, not knowledge, and the
         # generated bundle index would overwrite its export anyway.
@@ -351,7 +427,7 @@ def main():
         if not f.is_file() or f.suffix.lower() == ".md":
             continue
         arel = f.relative_to(vault)
-        if _skipped(arel.parts) or _in_out(arel.parts):
+        if _skipped(arel.parts) or _in_out(f):
             continue
         posix = str(arel).replace(os.sep, "/")
         asset_to_rel.setdefault(posix.lower(), posix)

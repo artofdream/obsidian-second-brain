@@ -184,7 +184,11 @@ def raw_reference(vault: Path, value: str | None, raw_root: Path) -> str | None:
     path = checked(local_path(vault, value))
     if not path.is_relative_to(raw_root) or not path.is_file() or path.suffix.lower() != ".md":
         return None
-    meta = raw_metadata(path)
+    try:
+        meta = raw_metadata(path)
+    except (yaml.YAMLError, ValueError):
+        # Same rule as the raw/ scan: an unreadable capture is never reused.
+        return None
     return identity(vault, path) if isinstance(meta, dict) and meta.get("type") == "source" else None
 
 
