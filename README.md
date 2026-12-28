@@ -12,6 +12,12 @@
 </p>
 
 <p align="center">
+  Built by <b>Eugeniu Ghelbur</b>. I build AI agents that do real work.
+  <a href="https://theaioperator.io/subscribe?utm_source=github&utm_medium=readme&utm_campaign=built-by">Newsletter</a> &middot;
+  <a href="https://www.linkedin.com/in/eugeniu-ghelbur/">LinkedIn</a>
+</p>
+
+<p align="center">
   <a href="#quick-start">Install</a> &middot;
   <a href="#see-it-work">See it work</a> &middot;
   <a href="#53-commands">All commands</a> &middot;
@@ -422,6 +428,8 @@ Powered by xAI Grok (live X access) + Perplexity Agent API (web research) + YouT
 **No keys? `/research` and `/research-deep` still work.** With no `PERPLEXITY_API_KEY` set they automatically fall back to free, key-less sources (Wikipedia, HackerNews, arXiv, Reddit, Lobsters, dev.to, OpenAlex, Semantic Scholar, CrossRef, DuckDuckGo - plus Tavily/Brave when keyed, Keenable when `RESEARCH_KEENABLE=1` and Parallel when `RESEARCH_PARALLEL=1`) and Claude synthesizes the dossier. Pass `--free` to force it even when keyed, or `--academic` to restrict to scholarly sources. The other research commands (`/x-read`, `/x-pulse`, `/notebooklm`, `/youtube`) still need their respective keys.
 
 **Optional Keenable source, off by default.** Set `RESEARCH_KEENABLE=1` to add Keenable web search to the free pool; unset, it never runs, and `KEENABLE_API_KEY` alone does not switch it on. Keenable runs this source, and your query text is sent to Keenable (`api.keenable.ai`). The anonymous limit is 1,000 requests an hour and 10 a second per IP; an optional `KEENABLE_API_KEY` lifts it. With the source on, `/research` also sends Keenable a random per-run session id, and the optional `--objective` (public task context, at most 1,000 characters) and `--client-model` it is given; no other source sees them. `RESEARCH_KEENABLE_CONTEXT=off` sends none of the three.
+
+**Optional Context.dev source, off by default and paid.** Set `RESEARCH_CONTEXTDEV=1` and a `CONTEXT_DEV_API_KEY` to add Context.dev web search to `/research`'s free pool. Both are required: with only one of them, nothing is sent. It runs in ordinary free mode only: `/research --free`, and the automatic fallback when no `PERPLEXITY_API_KEY` is set. It never runs with `--academic`, in `/research-deep` (free or automatic), or on the Perplexity route. With both settings on, those ordinary free runs may send your query to Context.dev on a cache miss and incur charges, even if the aggregator times out. A plain `/research` with no Perplexity key counts too, even without `--free`. Cache hits do not send requests. Context.dev bills 1 credit per 10 web results ([pricing](https://www.context.dev/pricing), as of 2026-12). Failed searches are reported and never retried. Results carry `posted_at` when Context.dev knows the page's publish date. With the two settings unset, nothing changes.
 
 **Optional Parallel source, off by default.** Set `RESEARCH_PARALLEL=1` to add Parallel web search to the free pool; unset, it never runs, and `PARALLEL_API_KEY` alone does not switch it on. Parallel runs this source, and your query text is sent to Parallel (`search.parallel.ai`). The Search MCP is free to use anonymously at lower rate limits and needs no API key; a Parallel API key passed as a Bearer token unlocks higher limits, and the docs publish no number for the anonymous limit (as of 2026-12, [docs.parallel.ai](https://docs.parallel.ai/integrations/mcp/search-mcp)).
 
