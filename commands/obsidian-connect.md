@@ -2,10 +2,12 @@
 description: Bridge two unrelated domains using your vault's link graph - forces creative friction to spark new ideas
 category: thinking
 triggers_en: ["connect domains", "cross-pollinate", "bridge ideas", "find an unexpected link"]
+triggers_fr: ["fais le lien entre ces deux sujets", "trouve un lien inattendu entre", "rapproche ces deux domaines", "quel rapport entre ces deux idées"]
 triggers_de: ["Themen verbinden", "Ideen kreuzen", "eine Brücke zwischen Ideen schlagen", "eine unerwartete Verbindung finden"]
 triggers_es: ["conecta estos dos temas", "cruza ideas de distintos mundos", "busca una conexión inesperada", "conecta esto con algo que no tenga que ver"]
 triggers_pt: ["conecte domínios", "cruze ideias", "crie pontes entre ideias", "encontre uma ligação inesperada"]
 triggers_ru: ["свяжи две темы", "найди неожиданную связь", "соедини две идеи", "что общего между этими областями"]
+triggers_ko: ["두 주제 연결해줘", "의외의 연결고리 찾아줘", "아이디어 두 개 엮어줘", "이 두 분야의 접점이 뭘까"]
 triggers_zh: ["把这两个领域联系起来", "帮我找跨领域连接", "看看这些想法有什么意外联系", "用我的笔记做跨界联想"]
 ---
 

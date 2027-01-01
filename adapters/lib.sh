@@ -215,6 +215,7 @@ _lang_label() {
     ru) echo "Русский" ;;
     ja) echo "日本語" ;;
     zh) echo "简体中文" ;;
+    ko) echo "한국어" ;;
     *)  echo "${1^^}" ;;
   esac
 }
@@ -464,9 +465,13 @@ skill_display_title() {
 #
 # A command that already has an H1 (commands/crew.md opens with "# Crew")
 # keeps that heading. Emitting a second one would duplicate it.
+#
+# No pipe into `grep -q` here: grep stops at the first match, and if awk is
+# still writing it dies of SIGPIPE. build.sh sets pipefail, so the match then
+# counted as "no H1" and the title was printed twice.
 emit_skill_title() {
   local file="$1" name="$2"
-  if command_body "$file" | grep -q '^# [^#]'; then
+  if grep -q '^# [^#]' <<< "$(command_body "$file")"; then
     return 0
   fi
   skill_display_title "$name"

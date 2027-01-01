@@ -2,10 +2,12 @@
 description: Update obsidian-second-brain in one safe step - backs up first, updates the code, then offers new _CLAUDE.md sections while keeping your own edits
 category: meta
 triggers_en: ["upgrade obsidian second brain", "update the skill", "update obsidian-second-brain", "upgrade the vault manual", "get the latest version"]
+triggers_fr: ["mets à jour obsidian second brain", "installe la dernière version d'obsidian second brain", "mets à jour le _CLAUDE.md du vault", "il y a une nouvelle version du skill obsidian"]
 triggers_de: ["Skill aktualisieren", "obsidian-second-brain aktualisieren", "neueste Version holen", "Vault-Handbuch aktualisieren"]
 triggers_es: ["actualiza el skill", "actualiza obsidian-second-brain", "consigue la última versión", "actualiza el manual del vault"]
 triggers_pt: ["atualize o skill", "atualize o obsidian-second-brain", "pegue a versão mais recente", "atualize o manual do vault"]
 triggers_ru: ["обнови obsidian-second-brain", "обнови скилл second brain", "поставь последнюю версию second brain", "обнови руководство хранилища"]
+triggers_ko: ["옵시디언 세컨드 브레인 업데이트해줘", "이 스킬 업데이트해줘", "세컨드 브레인 최신 버전 받아줘", "보관함 매뉴얼 업그레이드해줘"]
 triggers_zh: ["升级这个技能", "更新 obsidian-second-brain", "获取最新版本", "更新知识库操作手册"]
 ---
 

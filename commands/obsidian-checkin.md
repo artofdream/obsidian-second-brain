@@ -3,10 +3,12 @@ description: Ask the owner whether old people and project notes still hold - sho
 category: vault
 trigger-mode: explicit
 triggers_en: ["vault check-in", "check my old notes", "which notes are out of date", "ask me about stale notes"]
+triggers_fr: ["quelles notes ne sont plus à jour", "demande-moi si mes notes sont encore vraies", "fais le point sur mes vieilles notes", "vérifie avec moi mes anciennes notes"]
 triggers_de: ["Vault-Check-in", "prüf meine alten Notizen", "welche Notizen sind veraltet", "frag mich nach veralteten Notizen"]
 triggers_es: ["revisión de la bóveda", "revisa mis notas viejas", "qué notas están desactualizadas", "pregúntame por notas viejas"]
 triggers_pt: ["check-in do cofre", "revise minhas notas antigas", "quais notas estão desatualizadas", "me pergunte sobre notas antigas"]
 triggers_ru: ["актуальны ли мои старые заметки", "проверь мои старые заметки", "какие заметки устарели", "спроси меня про старые заметки"]
+triggers_ko: ["오래된 노트 아직 맞는지 확인해줘", "낡은 노트 점검하자", "어떤 노트가 오래됐어", "예전 정보 나한테 물어봐줘"]
 triggers_zh: ["知识库核对", "检查我的旧笔记", "哪些笔记过时了", "问我旧笔记有没有更新"]
 ---
 

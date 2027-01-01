@@ -2,10 +2,12 @@
 description: Track a recurring obligation (payment, filing, ops) with a cadence and a computed next-due date
 category: vault
 triggers_en: ["recurring task", "monthly obligation", "remind me every month", "recurring payment", "track a recurring"]
+triggers_fr: ["rappelle-moi tous les mois", "rappelle-moi chaque semaine", "crée une tâche récurrente", "paiement à faire tous les mois", "ça revient tous les mois"]
 triggers_de: ["wiederkehrende Aufgabe", "monatliche Verpflichtung", "erinnere mich jeden Monat", "wiederkehrende Zahlung", "etwas Wiederkehrendes verfolgen"]
 triggers_es: ["tarea recurrente", "obligación mensual", "recuérdamelo cada mes", "pago recurrente", "haz seguimiento de algo recurrente"]
 triggers_pt: ["tarefa recorrente", "obrigação mensal", "me lembre todo mês", "pagamento recorrente", "acompanhe algo recorrente"]
 triggers_ru: ["регулярная задача", "ежемесячный платёж", "напоминай каждый месяц", "повторяющийся платёж", "отслеживай регулярные платежи"]
+triggers_ko: ["반복 업무 등록해줘", "매달 알려줘", "정기 결제 추적해줘", "매월 납부 챙겨줘", "주기적으로 해야 하는 일이야"]
 triggers_zh: ["添加一个周期任务", "每个月提醒我", "记录这项定期付款", "跟踪一个重复事项", "记录一件要定期处理的事"]
 ---
 

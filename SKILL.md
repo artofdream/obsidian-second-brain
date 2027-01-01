@@ -223,7 +223,7 @@ The vault should never contain two pages that disagree without knowing they disa
 - Resolve them: rewrite the outdated page, preserve history
 - Document them: create an explicit conflict page marked as an open question
 
-Use `/obsidian-reconcile` for vault-wide truth maintenance.
+Use `/obsidian-reconcile` for vault-wide truth maintenance, or `/obsidian-reconcile --report-only` to list the contradictions without changing a note.
 
 ### Proactive save reminders
 Unsaved conversations are lost knowledge. Claude should proactively remind the user to save:
@@ -669,9 +669,11 @@ Steps: run the check, show a short summary, ask once. Take a vault checkpoint (`
 
 ---
 
-### `/obsidian-reconcile`
+### `/obsidian-reconcile [--report-only] [topic]`
 
 **Finds and resolves contradictions across the vault.**
+
+With `--report-only`, or when the user asks to only report, find and prove the contradictions, print them with both quotes and the fix a normal run would make, and write nothing to the vault: no rewrite, conflict note, index, log, daily note or checkpoint. Full rules in `commands/obsidian-reconcile.md`.
 
 Steps:
 1. Read `index.md` to understand the full vault landscape (when it is over about 20 KB, search first and read only the sections this step needs)
@@ -820,11 +822,13 @@ The vault knows why it's structured the way it is - when a future session asks "
 
 ---
 
-### `/obsidian-learn [recent|all|topic]`
+### `/obsidian-learn [recent|all|topic|chats]`
 
 **Reviews the lessons scattered across the vault and turns them into a living rulebook.**
 
 Scans daily notes, dev logs, ADRs, and auto-generated pattern reports for lessons, mistakes, and wins, then classifies each as active, stale, superseded, or a promotion candidate (appeared 3+ times - worth becoming a permanent rule in `_CLAUDE.md`). Default scope is the last 30 days (`all` for the whole vault, or a named topic). Writes a Learnings Review to `wiki/concepts/YYYY-MM-DD - Learnings Review.md` and offers to promote candidates or archive stale lessons with confirmation. It also runs `scripts/rule_dates.py` on `_CLAUDE.md` and lists every rule whose newest `added` or `checked` date is more than 90 days old, plus undated lines in `## Corrections`, then walks them one at a time: keep (re-stamped `(checked <today>)`), rewrite or drop. Lessons that are not reviewed do not compound.
+
+`/obsidian-learn chats` reads past chats instead of notes. `scripts/chat_replies.py` lists what the owner said back to the agent in every Claude Code chat on the computer (last 30 days, `chats all` for everything, `chats here` for the current folder), with secrets redacted and tool output left out. The agent groups what came back on 3 or more separate days, opens the chat around each finding to check it, and shows at most 5 with quotes, dates and a proposed fix. A fix is a check (script, hook or test) before it is another line in `_CLAUDE.md`. Nothing is written until the owner approves it.
 
 ---
 
@@ -1092,7 +1096,7 @@ Steps:
 1. Parse video ID from URL or 11-char ID
 2. Run `uv run -m scripts.research.youtube_extract "<url>"` (add `--visual` for the frame layer, `--max-frames N` to cap frames read, default 24)
 3. Fetches transcript via `youtube-transcript-api`
-4. If `YOUTUBE_API_KEY` set: also fetches title, channel, view counts, top comments
+4. If `YOUTUBE_API_KEY` set: also fetches title, channel, view counts, top comments. Without it or a Tapline key: title and channel only, from YouTube's oEmbed address
 5. Sends transcript + comments to Gemini (Grok fallback) for AI-first summary: TL;DR, Key Points, Notable Quotes, Themes, Comment Sentiment, Worth Following Up On
 6. **Default save: auto-saves** to `Research/YouTube/YYYY-MM-DD - <video-title-slug>.md`
 
@@ -1371,9 +1375,11 @@ In T3 Code a reply may arrive through `send_to_user` alone. Idle save and the op
 
 **Optional Git commit IDs.** Set `OBSIDIAN_IDLE_SAVE_GIT_IDS=1` to include commit IDs in idle saves. This is off by default. The hook matches a single Bash or PowerShell `git commit` call (including `git -C <directory> commit`) to its successful result by tool ID. It keeps only the hexadecimal ID from one recognizable Git summary. Quiet commits without a summary, compound commands, ambiguous results and standalone HEAD lookups are skipped. An ID alone provides no evidence of a push. The session archive is unchanged.
 
+**Headless runs.** Runs started with `claude -p` or the Agent SDK are skipped. To save the runs of one script or app, set `OBSIDIAN_IDLE_SAVE_HEADLESS=1` in the environment it starts Claude with. This is off by default. In the `env` section of `settings.json` it would apply to every headless run.
+
 **Debugging:** every decision is one JSON line in `<vault>/.claude-runs/YYYY-MM-DD.jsonl` with `"hook": "idle-save"` (`starting`, `completed`, `failed`, `too_small`, `busy`). The headless run's own output is in `~/.config/obsidian-second-brain/idle-save/run.log`.
 
-**Safety:** same limits as the PostCompact agent: filesystem tools only, no MCP, add or update only. The save also runs with every hook off, so your own hooks do not fire on each save. One save runs at a time across all sessions. It skips headless runs, so it never saves its own run or the PostCompact agent's.
+**Safety:** same limits as the PostCompact agent: filesystem tools only, no MCP, add or update only. The save also runs with every hook off, so your own hooks do not fire on each save. One save runs at a time across all sessions. Its own run and the PostCompact agent's carry `OBSIDIAN_IDLE_SAVE_CHILD=1`, so neither is ever saved.
 
 **Optional capture protection.** Set `OBSIDIAN_IDLE_SAVE_PROTECT_TAGS=codex,imported` to keep existing Markdown captures with either tag under `Inbox/` link-only. Use comma-separated tag names containing letters, digits, underscores, hyphens or slashes. The hook matches whole frontmatter tags case-insensitively in a scalar, inline list or block list. It ignores mentions in the body. Leave the setting unset for the usual behavior.
 

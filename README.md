@@ -12,6 +12,12 @@
 </p>
 
 <p align="center">
+  Built by <b>Eugeniu Ghelbur</b>. I build AI agents that do real work.
+  <a href="https://theaioperator.io/subscribe?utm_source=github&utm_medium=readme&utm_campaign=built-by">Newsletter</a> &middot;
+  <a href="https://www.linkedin.com/in/eugeniu-ghelbur/">LinkedIn</a>
+</p>
+
+<p align="center">
   <a href="#quick-start">Install</a> &middot;
   <a href="#see-it-work">See it work</a> &middot;
   <a href="#53-commands">All commands</a> &middot;
@@ -349,7 +355,7 @@ Shared agent memory isn't new. What Crew adds is the three parts above.
 | `/obsidian-save` | Saves everything from the conversation -- decisions, tasks, people, ideas |
 | `/obsidian-ingest` | Ingest a URL, file, or resumable folder batch (text, PDFs, `.docx`/`.doc`/`.odt` via LibreOffice, audio, images). The vault REWRITES itself. 5-15 pages touched per source. |
 | `/obsidian-synthesize` | Auto-finds patterns across sources and writes synthesis pages |
-| `/obsidian-reconcile` | Finds contradictions and resolves them. The vault maintains its own truth. |
+| `/obsidian-reconcile` | Finds contradictions and resolves them. The vault maintains its own truth. Add `--report-only` to list them with both quotes and change nothing. |
 | `/obsidian-checkin` | Asks you whether old people and project notes still hold. Shows what each says, re-asks until you answer, saves the news. |
 | `/obsidian-export` | Clean JSON/markdown snapshot any AI tool can read |
 | `/obsidian-daily` | Creates or updates today's daily note |
@@ -377,7 +383,7 @@ Shared agent memory isn't new. What Crew adds is the three parts above.
 | `/obsidian-retrieval-eval` | Measures vault search quality -- recall@k + MRR on natural-language questions, with the concrete failures and ranked fixes |
 | `/obsidian-decide [--formal]` | Logs decisions to the right project notes; `--formal` writes a full ADR record (the vault knows why it's structured this way) |
 | `/obsidian-visualize` | Generates a visual canvas map of your second brain |
-| `/obsidian-learn` | Reviews vault learnings, prunes stale ones, surfaces patterns to promote into rules, and lists `_CLAUDE.md` rules older than 90 days for a keep-or-drop check |
+| `/obsidian-learn` | Reviews vault learnings, prunes stale ones, surfaces patterns to promote into rules, and lists `_CLAUDE.md` rules older than 90 days for a keep-or-drop check. `/obsidian-learn chats` reads your past Claude Code chats and shows what you keep correcting |
 | `/obsidian-init` | Generates `_CLAUDE.md`, `index.md`, `log.md` |
 | `/obsidian-architect` | Scans a codebase and writes maintained architecture notes (overview, modules, decisions, a code tour in reading order) into the vault; re-run to refresh only the notes the code has outgrown |
 | `/crew setup` | Shared job log and lessons with a human keep decision; works without Obsidian |
@@ -422,6 +428,8 @@ Powered by xAI Grok (live X access) + Perplexity Agent API (web research) + YouT
 **No keys? `/research` and `/research-deep` still work.** With no `PERPLEXITY_API_KEY` set they automatically fall back to free, key-less sources (Wikipedia, HackerNews, arXiv, Reddit, Lobsters, dev.to, OpenAlex, Semantic Scholar, CrossRef, DuckDuckGo - plus Tavily/Brave when keyed, Keenable when `RESEARCH_KEENABLE=1` and Parallel when `RESEARCH_PARALLEL=1`) and Claude synthesizes the dossier. Pass `--free` to force it even when keyed, or `--academic` to restrict to scholarly sources. The other research commands (`/x-read`, `/x-pulse`, `/notebooklm`, `/youtube`) still need their respective keys.
 
 **Optional Keenable source, off by default.** Set `RESEARCH_KEENABLE=1` to add Keenable web search to the free pool; unset, it never runs, and `KEENABLE_API_KEY` alone does not switch it on. Keenable runs this source, and your query text is sent to Keenable (`api.keenable.ai`). The anonymous limit is 1,000 requests an hour and 10 a second per IP; an optional `KEENABLE_API_KEY` lifts it. With the source on, `/research` also sends Keenable a random per-run session id, and the optional `--objective` (public task context, at most 1,000 characters) and `--client-model` it is given; no other source sees them. `RESEARCH_KEENABLE_CONTEXT=off` sends none of the three.
+
+**Optional Context.dev source, off by default and paid.** Set `RESEARCH_CONTEXTDEV=1` and a `CONTEXT_DEV_API_KEY` to add Context.dev web search to `/research`'s free pool. Both are required: with only one of them, nothing is sent. It runs in ordinary free mode only: `/research --free`, and the automatic fallback when no `PERPLEXITY_API_KEY` is set. It never runs with `--academic`, in `/research-deep` (free or automatic), or on the Perplexity route. With both settings on, those ordinary free runs may send your query to Context.dev on a cache miss and incur charges, even if the aggregator times out. A plain `/research` with no Perplexity key counts too, even without `--free`. Cache hits do not send requests. Context.dev bills 1 credit per 10 web results ([pricing](https://www.context.dev/pricing), as of 2026-12). Failed searches are reported and never retried. Results carry `posted_at` when Context.dev knows the page's publish date. With the two settings unset, nothing changes.
 
 **Optional Parallel source, off by default.** Set `RESEARCH_PARALLEL=1` to add Parallel web search to the free pool; unset, it never runs, and `PARALLEL_API_KEY` alone does not switch it on. Parallel runs this source, and your query text is sent to Parallel (`search.parallel.ai`). The Search MCP is free to use anonymously at lower rate limits and needs no API key; a Parallel API key passed as a Bearer token unlocks higher limits, and the docs publish no number for the anonymous limit (as of 2026-12, [docs.parallel.ai](https://docs.parallel.ai/integrations/mcp/search-mcp)).
 
@@ -646,6 +654,8 @@ Stop -> 5 min quiet -> obsidian-idle-save.sh -> claude -p (headless) -> vault up
 ```
 
 To include Git commit IDs in idle saves, set `OBSIDIAN_IDLE_SAVE_GIT_IDS=1`. This is off by default. Only an ID from a matching successful commit summary is included. Command text, subjects and raw output stay out.
+
+Headless runs (`claude -p`, Agent SDK) are skipped. To save the runs of one script or app, set `OBSIDIAN_IDLE_SAVE_HEADLESS=1` in the environment it starts Claude with. This is off by default.
 
 **What arming it costs.** The headless run uses `--dangerously-skip-permissions`, because nobody is there to approve each write. That is why the agent ships inert and stays opt-in. Its tool surface is restricted with `--tools "Read,Write,Edit,Glob,Grep"` (the flag that removes every other built-in tool, not just pre-approves these) and no MCP servers are loaded, so it cannot run shell commands or reach the network, and it only adds and updates - it never deletes or merges. If that trade is not one you want, leave it off; every other command works without it.
 
@@ -1099,7 +1109,7 @@ cd ~/.claude/skills/obsidian-second-brain && git pull
 On Linux/macOS: nothing else to run - slash commands are symlinked so they pick up the new files automatically. On Windows: also run `bash update.sh` to refresh the copied command files. Restart Claude Code after either path. See [CHANGELOG.md](CHANGELOG.md) for what's in each release.
 
 ### Where do I file issues or feature requests?
-Command reference: https://eugeniughelbur.github.io/obsidian-second-brain/ - every command, with the plain-language phrases that trigger it in English, German, Spanish, Portuguese, Russian and Simplified Chinese.
+Command reference: https://eugeniughelbur.github.io/obsidian-second-brain/ - every command, with the plain-language phrases that trigger it in English, German, Spanish, Portuguese, Russian, Simplified Chinese, Korean and French.
 
 Retrieval benchmark: [scripts/eval/BENCHMARK.md](scripts/eval/BENCHMARK.md) - a reproducible 300-note synthetic corpus and four query sets, so the search numbers are something you can run yourself rather than something this README claims. It also scores OSB on LongMemEval, a public benchmark of long-term chat memory, with `uv run python scripts/eval/longmemeval_bench.py`. That run needs no API keys and costs nothing. To test search on your own real queries, set `OSB_SEARCH_LOG=1`: it logs each query to a local file outside the vault, never note content, and `scripts/eval/search_log_to_cases.py` turns the log into draft test cases.
 

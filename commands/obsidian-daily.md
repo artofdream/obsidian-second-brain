@@ -3,10 +3,12 @@ description: Create or update today's daily note - pulls calendar events, overdu
 category: vault
 trigger-mode: proactive
 triggers_en: ["todays note", "create todays daily", "open daily", "today daily note"]
+triggers_fr: ["ouvre la note du jour", "crée la note du jour", "mets à jour la note du jour", "ma note d'aujourd'hui"]
 triggers_de: ["heutige Notiz", "erstelle die heutige Tagesnotiz", "Tagesnotiz öffnen", "Notiz für heute"]
 triggers_es: ["nota de hoy", "crea la diaria de hoy", "abre mi diaria", "abre la nota de hoy", "dame mi diaria"]
 triggers_pt: ["nota de hoje", "crie a nota diária de hoje", "abra a diária", "nota diária de hoje"]
 triggers_ru: ["заметка на сегодня", "создай дневную заметку", "открой дневник", "сегодняшняя заметка"]
+triggers_ko: ["오늘 노트 만들어줘", "데일리 노트 열어줘", "오늘 일지 써줘", "일일 노트 업데이트해줘"]
 triggers_zh: ["打开今天的日记", "创建今天的每日笔记", "更新今天的日记", "看看今天要做什么"]
 ---
 

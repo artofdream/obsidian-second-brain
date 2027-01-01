@@ -2,10 +2,12 @@
 description: Extract transcript, metadata, and top comments from a YouTube video - summarized via Gemini (free tier) or Grok and saved to vault. Add --visual to also read the video's frames (scene detection)
 category: research
 triggers_en: ["summarize youtube", "youtube transcript", "extract video", "youtube to vault", "watch this video", "what's on screen in this video"]
+triggers_fr: ["résume cette vidéo", "récupère la transcription de la vidéo", "mets cette vidéo dans le vault", "regarde cette vidéo", "on voit quoi dans cette vidéo"]
 triggers_de: ["YouTube zusammenfassen", "YouTube-Transkript", "Video auswerten", "YouTube in den Vault", "dieses Video ansehen", "was ist in diesem Video auf dem Bildschirm"]
 triggers_es: ["resume este vídeo de youtube", "transcripción de youtube", "extrae este vídeo", "youtube al vault", "mira este vídeo", "qué se ve en este vídeo"]
 triggers_pt: ["resuma este vídeo do youtube", "transcrição do youtube", "extraia este vídeo", "youtube para o vault", "assista a este vídeo", "o que aparece neste vídeo"]
 triggers_ru: ["перескажи это видео", "расшифровка видео с ютуба", "вытащи субтитры", "положи это видео в заметки", "посмотри это видео", "что на экране в этом видео"]
+triggers_ko: ["유튜브 요약해줘", "유튜브 자막 뽑아줘", "이 영상 추출해줘", "유튜브 영상 노트에 저장해", "이 영상 봐줘", "영상 화면에 뭐가 나와", "이 유튜브 영상 요약해서 저장해줘", "영상 내용 노트로 뽑아줘"]
 triggers_zh: ["总结这个 YouTube 视频", "提取视频字幕", "把这个视频整理进知识库", "这个视频讲了什么", "看看视频画面里有什么"]
 ---
 
@@ -24,7 +26,7 @@ Use the obsidian-second-brain skill. Execute `/youtube [url] [--visual]`:
 
 3. The script:
    - Extracts the transcript via `youtube-transcript-api` (free, no API key).
-   - If `YOUTUBE_API_KEY` is set, also fetches title, channel, view/like counts, top comments. Otherwise skips metadata silently.
+   - If `YOUTUBE_API_KEY` is set, also fetches title, channel, view/like counts, top comments. Without a YouTube or Tapline key, only the title and channel are filled in, from YouTube's oEmbed address.
    - Sends the transcript (and optional comments) for AI-first summarization: Gemini (`gemini-2.5-flash`, generous free tier) when `GEMINI_API_KEY` is set, otherwise Grok; a Gemini failure falls back to Grok automatically.
    - Returns: TL;DR, Key Points, Notable Quotes, Themes & Topics, Comment Sentiment, Worth Following Up On.
    - With `--visual`: downloads the video (yt-dlp, <=720p) and extracts one frame per scene change (ffmpeg scene detection, not a fixed timer), so visual substance is captured. Hero frames are copied into the vault and embedded in the note; the full keyframe set is left on disk for you to read. Requires `yt-dlp` and `ffmpeg` on PATH (`brew install yt-dlp ffmpeg`). If either is missing or download fails, the visual layer is skipped with a warning and the transcript summary still saves.

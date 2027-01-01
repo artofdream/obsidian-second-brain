@@ -126,6 +126,38 @@ def test_counts_pinned_to_vault_health(tmp_path):
 
     assert g["stats"]["dangling_link_count"] == len(wanted) == 2
 
+
+def test_a_single_alias_without_a_list_resolves_in_both_tools(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "Target.md").write_text(
+        "---\ntype: note\naliases: Old Name\n---\n\n# t\n", encoding="utf-8"
+    )
+    (vault / "linker.md").write_text("see [[Old Name]]\n", encoding="utf-8")
+
+    g = _graph(vault)
+    assert [(e["from"], e["to"]) for e in g["edges"]] == [("linker.md", "Target.md")]
+    assert g["stats"]["dangling_link_count"] == 0
+
+    health = _run("vault_health.py", "--path", str(vault), "--json")
+    assert health.returncode == 0, health.stderr
+    payload = json.loads(health.stdout[health.stdout.find("{"):])
+    assert [i for i in payload["issues"] if i.get("type") == "wanted_note"] == []
+
+
+def test_values_of_the_key_after_an_alias_list_are_not_aliases(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "Target.md").write_text(
+        "---\naliases:\n  - Old Name\ntags:\n  - concept\n---\n\n# t\n", encoding="utf-8"
+    )
+    (vault / "linker.md").write_text("see [[Old Name]] and [[concept]]\n", encoding="utf-8")
+
+    g = _graph(vault)
+    assert g["stats"]["edge_count"] == 1
+    assert g["stats"]["dangling_link_count"] == 1
+
+
 def test_a_title_ending_in_dot_md_is_an_edge_not_a_dangling_link(tmp_path):
     """`[[Rename _CLAUDE.md]]` targets `Rename _CLAUDE.md.md`. Stripping the `.md`
     as a redundant extension left nothing to match, so the link was dangling and

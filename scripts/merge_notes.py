@@ -36,6 +36,7 @@ Resolve the other side of a pair from the health scan and write it:
         --merged-body-file /tmp/merged-body.md --apply
 """
 import argparse
+import json
 import sys
 from dataclasses import dataclass, field
 from datetime import date
@@ -64,6 +65,8 @@ def _bare_safe(s: str) -> bool:
         return False
     if s[0] in _UNSAFE_LEAD:
         return False
+    if any(c in s for c in "\n\r\t"):
+        return False
     return ": " not in s and not s.endswith(":") and " #" not in s
 
 
@@ -77,23 +80,32 @@ def _scalar(v) -> str:
     s = str(v)
     if _bare_safe(s):
         return s
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # A JSON string is a valid double-quoted YAML scalar, line breaks included.
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _dump_item(v, indent: int) -> str:
+    """Render one list item. A mapping, such as a `timeline:` entry, stays a mapping."""
+    pad = "  " * indent
+    if isinstance(v, dict) and v:
+        block = "\n".join(_dump_entry(k, sv, indent + 1) for k, sv in v.items())
+        return f"{pad}- {block.lstrip()}"
+    return f"{pad}- {_scalar(v)}"
 
 
 def _dump_entry(key: str, v, indent: int = 0) -> str:
     """Render one `key: value` frontmatter entry, block style.
 
-    Handles the three shapes a merge ever produces: a plain scalar, a flat list
-    (tags, aliases, related-projects, ...), and one-or-more levels of dict
-    (merged_from, and any relations:-style block a source note already carried).
-    List items are assumed scalar - no schema in ai-first-rules.md uses a list
-    of objects. Extend here if one ever does.
+    Handles the four shapes a merge ever produces: a plain scalar, a flat list
+    (tags, aliases, related-projects, ...), a list of mappings (`timeline:` in
+    references/vault-schema.md), and one-or-more levels of dict (merged_from,
+    and any relations:-style block a source note already carried).
     """
     pad = "  " * indent
     if isinstance(v, list):
         if not v:
             return f"{pad}{key}: []"
-        items = "\n".join(f"{pad}  - {_scalar(i)}" for i in v)
+        items = "\n".join(_dump_item(i, indent + 1) for i in v)
         return f"{pad}{key}:\n{items}"
     if isinstance(v, dict):
         if not v:
@@ -129,6 +141,17 @@ class MergeResult:
     alias_added: str | None = None
 
 
+def _as_aliases(val) -> list:
+    """Normalize frontmatter aliases to a list without splitting a scalar string."""
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return list(val)
+    if isinstance(val, str):
+        return [val] if val.strip() else []
+    return [val]
+
+
 def merge_frontmatter(canonical_fm: dict, retired_fm: dict, retired_title: str, canonical_title: str) -> tuple:
     """Union of fields; canonical wins on conflict, loser goes under merged_from.
 
@@ -141,7 +164,15 @@ def merge_frontmatter(canonical_fm: dict, retired_fm: dict, retired_title: str, 
     merged = dict(canonical_fm)
     conflicts = {}
     for k, v in retired_fm.items():
-        if k not in canonical_fm:
+        if k == "aliases":
+            canon_aliases = _as_aliases(canonical_fm.get("aliases"))
+            seen = {str(x).lower() for x in canon_aliases}
+            combined = canon_aliases + [
+                x for x in _as_aliases(v) if str(x).lower() not in seen and not seen.add(str(x).lower())
+            ]
+            if combined:
+                merged["aliases"] = combined
+        elif k not in canonical_fm:
             merged[k] = v
         elif isinstance(canonical_fm[k], list) and isinstance(v, list):
             # Two lists (tags, aliases, related-*) are a union, not a conflict:
@@ -159,7 +190,7 @@ def merge_frontmatter(canonical_fm: dict, retired_fm: dict, retired_title: str, 
     # Fold the retired title into aliases (#220) - unless it IS the canonical
     # title (same-name notes in different folders, e.g. two "Project Alpha.md"),
     # where an alias identical to the note's own filename is dead weight.
-    aliases = list(merged.get("aliases") or [])
+    aliases = _as_aliases(merged.get("aliases"))
     alias_added = None
     if retired_title.lower() != canonical_title.lower() and not any(
         str(a).lower() == retired_title.lower() for a in aliases

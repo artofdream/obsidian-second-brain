@@ -2,10 +2,12 @@
 description: Refresh the vault's semantic search index and report coverage before and after
 category: meta
 triggers_en: ["reindex vault", "rebuild semantic index", "refresh semantic search", "update vault embeddings"]
+triggers_fr: ["réindexe le vault", "refais l'index du vault", "mets à jour l'index de recherche", "la recherche ne trouve pas mes notes récentes"]
 triggers_de: ["Vault neu indexieren", "semantischen Index neu erstellen", "semantische Suche aktualisieren", "Vault-Einbettungen aktualisieren"]
 triggers_es: ["reindexa el vault", "reconstruye el índice semántico", "actualiza la búsqueda semántica", "actualiza los embeddings del vault"]
 triggers_pt: ["reindexe o vault", "reconstrua o índice semântico", "atualize a busca semântica", "atualize os embeddings do vault"]
 triggers_ru: ["переиндексируй хранилище", "пересобери поисковый индекс", "обнови смысловой поиск", "обнови эмбеддинги"]
+triggers_ko: ["보관함 재색인해줘", "시맨틱 인덱스 다시 만들어", "의미 검색 갱신해줘", "임베딩 업데이트해줘"]
 triggers_zh: ["重建知识库索引", "刷新语义搜索", "更新笔记向量", "重新索引我的知识库"]
 ---
 

@@ -3,10 +3,12 @@ description: Save everything worth keeping from this conversation to the vault
 category: vault
 trigger-mode: proactive
 triggers_en: ["save this", "save the conversation", "save to vault", "obsidian save"]
+triggers_fr: ["enregistre la conversation", "enregistre tout ça dans le vault", "garde l'essentiel de cette conversation", "mets tout ça dans obsidian"]
 triggers_de: ["speichere das", "speichere die Unterhaltung", "in meinem Vault speichern", "Obsidian speichern"]
 triggers_es: ["guarda esto", "guarda la conversación", "guarda al vault", "guarda todo esto"]
 triggers_pt: ["salve isto", "salve a conversa", "salve no vault", "obsidian save"]
 triggers_ru: ["сохрани это", "сохрани разговор", "сохрани в хранилище", "сохрани в обсидиан"]
+triggers_ko: ["이거 저장해줘", "대화 내용 저장해줘", "보관함에 저장해", "옵시디언에 저장해", "지금 대화 옵시디언에 저장해줘", "세션 내용 노트로 남겨줘", "오늘 작업 기록해줘", "핵심 결정 볼트에 반영해줘"]
 triggers_zh: ["保存这段对话", "把值得保留的内容存进知识库", "把刚才聊的整理进笔记", "保存到我的知识库"]
 ---
 
@@ -39,6 +41,8 @@ The content agent only runs if `social-media/` exists in the vault. If it doesn'
 ---
 
 **AI-first rule:** Every note created or updated by this command MUST follow `references/ai-first-rules.md` - `## For future agent` preamble, rich frontmatter (`type`, `date`, `tags`, `ai-first: true`, plus type-specific fields), recency markers per external claim, mandatory `[[wikilinks]]` for every person/project/concept referenced, sources preserved verbatim with URLs inline, and confidence levels where applicable. If that path does not resolve from your working directory, search upward for it; if you still cannot read it, say so before writing rather than producing a note that silently skips the rule. The vault is for future agent retrieval - not human reading.
+
+**Applies-when:** if a note you write holds something a future task should respect (a rule, constraint, preference, decision, known failure, or a number someone will ask about), give it an `applies-when` frontmatter list. The rules are in `references/ai-first-rules.md` under Rule 3. Write each item from the note's own content, as a task or question a person would bring, in their words rather than the note's.
 
 **Anti-fabrication:** Search exhaustively before claiming any note, person, or file is absent - false absence is the most common failure mode - and never invent facts, entities, or dates (mark unknowns as `TBD`). See the anti-fabrication and search-completeness hard rules in `references/ai-first-rules.md`.
 

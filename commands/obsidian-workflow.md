@@ -2,10 +2,12 @@
 description: Write down how you do one repeated job - asks one question at a time for what comes in, the steps, what goes out and where a person checks the work, then saves a workflow note any agent can follow
 category: vault
 triggers_en: ["map this workflow", "write down how I do this", "document my process", "write this workflow down", "map how I do this job"]
+triggers_fr: ["mets ma méthode par écrit", "écris la procédure avec moi", "documente ma façon de faire", "décris comment je fais ce travail"]
 triggers_de: ["diesen Ablauf festhalten", "schreib auf, wie ich das mache", "meinen Prozess dokumentieren", "diesen Workflow speichern"]
 triggers_es: ["documenta este flujo de trabajo", "apunta cómo hago esto", "documenta mi proceso", "guarda este flujo de trabajo"]
 triggers_pt: ["mapeie este fluxo de trabalho", "anote como eu faço isso", "documente meu processo", "salve este fluxo de trabalho"]
 triggers_ru: ["опиши этот процесс", "опиши по шагам как я это делаю", "задокументируй мой процесс", "запиши этот рабочий процесс", "разложи эту работу по шагам"]
+triggers_ko: ["이 업무 프로세스 정리해줘", "내가 이 일 하는 방식 적어줘", "작업 절차 문서화해줘", "워크플로 만들어줘"]
 triggers_zh: ["把这个流程记下来", "记录我是怎么做这件事的", "整理我的工作流程", "保存这个工作流"]
 ---
 
