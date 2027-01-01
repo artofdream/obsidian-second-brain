@@ -383,7 +383,7 @@ Shared agent memory isn't new. What Crew adds is the three parts above.
 | `/obsidian-retrieval-eval` | Measures vault search quality -- recall@k + MRR on natural-language questions, with the concrete failures and ranked fixes |
 | `/obsidian-decide [--formal]` | Logs decisions to the right project notes; `--formal` writes a full ADR record (the vault knows why it's structured this way) |
 | `/obsidian-visualize` | Generates a visual canvas map of your second brain |
-| `/obsidian-learn` | Reviews vault learnings, prunes stale ones, surfaces patterns to promote into rules, and lists `_CLAUDE.md` rules older than 90 days for a keep-or-drop check |
+| `/obsidian-learn` | Reviews vault learnings, prunes stale ones, surfaces patterns to promote into rules, and lists `_CLAUDE.md` rules older than 90 days for a keep-or-drop check. `/obsidian-learn chats` reads your past Claude Code chats and shows what you keep correcting |
 | `/obsidian-init` | Generates `_CLAUDE.md`, `index.md`, `log.md` |
 | `/obsidian-architect` | Scans a codebase and writes maintained architecture notes (overview, modules, decisions, a code tour in reading order) into the vault; re-run to refresh only the notes the code has outgrown |
 | `/crew setup` | Shared job log and lessons with a human keep decision; works without Obsidian |
@@ -654,6 +654,8 @@ Stop -> 5 min quiet -> obsidian-idle-save.sh -> claude -p (headless) -> vault up
 ```
 
 To include Git commit IDs in idle saves, set `OBSIDIAN_IDLE_SAVE_GIT_IDS=1`. This is off by default. Only an ID from a matching successful commit summary is included. Command text, subjects and raw output stay out.
+
+Headless runs (`claude -p`, Agent SDK) are skipped. To save the runs of one script or app, set `OBSIDIAN_IDLE_SAVE_HEADLESS=1` in the environment it starts Claude with. This is off by default.
 
 **What arming it costs.** The headless run uses `--dangerously-skip-permissions`, because nobody is there to approve each write. That is why the agent ships inert and stays opt-in. Its tool surface is restricted with `--tools "Read,Write,Edit,Glob,Grep"` (the flag that removes every other built-in tool, not just pre-approves these) and no MCP servers are loaded, so it cannot run shell commands or reach the network, and it only adds and updates - it never deletes or merges. If that trade is not one you want, leave it off; every other command works without it.
 
@@ -1107,7 +1109,7 @@ cd ~/.claude/skills/obsidian-second-brain && git pull
 On Linux/macOS: nothing else to run - slash commands are symlinked so they pick up the new files automatically. On Windows: also run `bash update.sh` to refresh the copied command files. Restart Claude Code after either path. See [CHANGELOG.md](CHANGELOG.md) for what's in each release.
 
 ### Where do I file issues or feature requests?
-Command reference: https://eugeniughelbur.github.io/obsidian-second-brain/ - every command, with the plain-language phrases that trigger it in English, German, Spanish, Portuguese, Russian, Simplified Chinese and Korean.
+Command reference: https://eugeniughelbur.github.io/obsidian-second-brain/ - every command, with the plain-language phrases that trigger it in English, German, Spanish, Portuguese, Russian, Simplified Chinese, Korean and French.
 
 Retrieval benchmark: [scripts/eval/BENCHMARK.md](scripts/eval/BENCHMARK.md) - a reproducible 300-note synthetic corpus and four query sets, so the search numbers are something you can run yourself rather than something this README claims. It also scores OSB on LongMemEval, a public benchmark of long-term chat memory, with `uv run python scripts/eval/longmemeval_bench.py`. That run needs no API keys and costs nothing. To test search on your own real queries, set `OSB_SEARCH_LOG=1`: it logs each query to a local file outside the vault, never note content, and `scripts/eval/search_log_to_cases.py` turns the log into draft test cases.
 

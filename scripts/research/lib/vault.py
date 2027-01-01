@@ -21,11 +21,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import yaml
+
 from .config import VAULT_PATH
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from note_io import read_exact, write_exact_if_unchanged  # noqa: E402
 from sweep_non_ascii import clean_markdown_text  # noqa: E402
 from vault_folders import root_folder  # noqa: E402
+from vault_scan import split_frontmatter  # noqa: E402
 
 # Subfolder routing per command (relative to vault root, under Research/)
 SUBFOLDERS = {
@@ -58,8 +62,28 @@ def filename_for(command: str, topic: str) -> str:
     return f"{date} - {slug}.md"
 
 
+def _same_source(command: str, fields: dict[str, Any], previous: str) -> bool:
+    """A repeated title alone does not identify a video or podcast episode."""
+    header, _ = split_frontmatter(previous)
+    try:
+        # Compare identifiers as text, even when a topic looks like a date or number.
+        old = yaml.load(header, Loader=yaml.BaseLoader)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(old, dict) or old.get("type") != command:
+        return False
+    key = "topic"
+    if command == "youtube":
+        key = "video-id"
+    elif command == "podcast":
+        if fields.get("guid") and old.get("feed-url") != fields.get("feed-url"):
+            return False
+        key = "guid" if fields.get("guid") else "episode-url"
+    return bool(fields.get(key)) and old.get(key) == fields[key]
+
+
 def write_note(command: str, topic: str, frontmatter: dict[str, Any], body: str) -> Path:
-    """Write a research note to the vault. Returns the absolute path."""
+    """Refresh a matching source or choose a free filename. Return the absolute path."""
     if command not in SUBFOLDERS:
         raise ValueError(f"Unknown command: {command}")
     folder = command_folder(command)
@@ -77,8 +101,20 @@ def write_note(command: str, topic: str, frontmatter: dict[str, Any], body: str)
     # on Windows is the ANSI code page, where a note carrying a character the
     # page cannot encode (a CJK word, on a Western-European system) failed to
     # save and one it can encode was saved as bytes Obsidian reads as mojibake.
-    path.write_text(full, encoding="utf-8")
-    return path
+    candidate = path
+    number = 1
+    while True:
+        try:
+            with candidate.open("x", encoding="utf-8") as note:
+                note.write(full)
+            return candidate
+        except FileExistsError:
+            previous = read_exact(candidate)
+            if previous is not None and _same_source(command, frontmatter, previous):
+                write_exact_if_unchanged(candidate, full, expected=previous)
+                return candidate
+            number += 1
+            candidate = path.with_stem(f"{path.stem} ({number})")
 
 
 def _yaml_kv(key: str, value: Any) -> str:
@@ -102,9 +138,28 @@ def _yaml_scalar(v: Any) -> str:
         return str(v)
     s = str(v)
     if any(c in s for c in [":", "#", "\n", '"', "'", "[", "]", "{", "}"]) or s.strip() != s:
-        s = s.replace('"', '\\"')
-        return f'"{s}"'
-    return s
+        return _quoted(s)
+    return s if not s or _safe_unquoted(s) else _quoted(s)
+
+
+def _quoted(s: str) -> str:
+    # The backslash goes first: the later escapes add backslashes of their own.
+    for char, escape in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")):
+        s = s.replace(char, escape)
+    return f'"{s}"'
+
+
+def _safe_unquoted(s: str) -> bool:
+    """False when YAML cannot read `s` without quotes, or reads another word.
+
+    One value like `*NEW* update` makes every field of the note unreadable.
+    Dates and numbers stay unquoted, so Obsidian keeps their property type.
+    """
+    try:
+        got = yaml.safe_load(f"k: {s}")["k"]
+    except (yaml.YAMLError, ValueError):  # ValueError: a date such as 2026-13-45
+        return False
+    return got == s or not (got is None or isinstance(got, bool))
 
 
 def obsidian_uri(note_path: Path) -> str:

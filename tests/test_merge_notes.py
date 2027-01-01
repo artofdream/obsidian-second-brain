@@ -436,3 +436,145 @@ def test_a_bom_on_the_retired_note_stays_on_its_redirect_stub(tmp_path):
     assert not canonical.startswith(codecs.BOM_UTF8)  # it had none
     fm = yaml.safe_load(canonical.decode("utf-8").split("---")[1])
     assert fm["merged_from"]["status"] == "captured"  # read through the retired note's BOM
+
+
+def test_scalar_aliases_are_not_split_into_characters(tmp_path):
+    """Obsidian allows a single scalar alias (`aliases: Old Name`); merging must
+    keep it whole and union it with the other note's aliases instead of passing
+    the string to list() and splitting it into individual characters."""
+    vault = _vault(tmp_path)
+    canonical = CANONICAL.replace("aliases:\n  - Canon", "aliases: Old Canon")
+    retired = RETIRED.replace(
+        "ai-first: true",
+        "aliases: Old Retired\nai-first: true",
+    )
+    _write_pair(vault, canonical=canonical, retired=retired)
+    body_file = tmp_path / "body.md"
+    body_file.write_text(MERGED_BODY, encoding="utf-8")
+
+    result = _run(
+        "--path", str(vault),
+        "--canonical", "Canonical.md",
+        "--retire", "Retired.md",
+        "--merged-body-file", str(body_file),
+        "--apply",
+    )
+    assert result.returncode == 0, result.stderr
+    fm = yaml.safe_load((vault / "Canonical.md").read_text(encoding="utf-8").split("---")[1])
+    assert fm["aliases"] == ["Old Canon", "Old Retired", "Retired"]
+    assert "aliases" not in fm.get("merged_from", {})
+
+
+def test_numeric_scalar_alias_does_not_crash_merge(tmp_path):
+    """A numeric scalar alias (e.g. `aliases: 2026` parsed by YAML as int) must
+    not raise TypeError from list(2026)."""
+    vault = _vault(tmp_path)
+    canonical = CANONICAL.replace("aliases:\n  - Canon", "aliases: 2026")
+    _write_pair(vault, canonical=canonical, retired=RETIRED)
+    body_file = tmp_path / "body.md"
+    body_file.write_text(MERGED_BODY, encoding="utf-8")
+
+    result = _run(
+        "--path", str(vault),
+        "--canonical", "Canonical.md",
+        "--retire", "Retired.md",
+        "--merged-body-file", str(body_file),
+        "--apply",
+    )
+    assert result.returncode == 0, result.stderr
+    fm = yaml.safe_load((vault / "Canonical.md").read_text(encoding="utf-8").split("---")[1])
+    assert fm["aliases"] == [2026, "Retired"]
+
+
+TIMELINE_CANONICAL = """---
+date: 2026-03-02
+type: person
+tags: [person]
+role: "CTO"
+timeline:
+  - fact: "Architect at Tidewater: platform team"
+    from: 2024-01-10
+    until: 2026-02-28
+    learned: 2026-02-20
+    source: "[[2026-02-20]]"
+  - fact: "CTO at Northwind Labs"
+    from: 2026-03-01
+    until: present
+    learned: 2026-03-02
+ai-first: true
+---
+"""
+
+TIMELINE_RETIRED = """---
+date: 2026-04-11
+type: person
+tags: [person]
+role: "CTO"
+timeline:
+  - fact: "CTO at Northwind Labs"
+    from: 2026-03-01
+    until: present
+    learned: 2026-03-02
+  - fact: |-
+      Moved to Lisbon
+      Works remotely
+    from: 2026-04-01
+    until: present
+    learned: 2026-04-11
+    source: ["[[2026-04-11]]", "[[Lisbon]]"]
+ai-first: true
+---
+"""
+
+
+@pytest.mark.parametrize("canonical_has_timeline", [True, False])
+def test_timeline_entries_stay_mappings(tmp_path, canonical_has_timeline):
+    """`timeline:` (references/vault-schema.md) is a list of mappings that must
+    never lose an entry. Each one came out as the text of a Python dict, so the
+    merged note had no readable from/until/learned dates left."""
+    vault = _vault(tmp_path)
+    canonical = TIMELINE_CANONICAL if canonical_has_timeline else CANONICAL
+    _write_pair(vault, canonical=canonical, retired=TIMELINE_RETIRED)
+    body_file = tmp_path / "body.md"
+    body_file.write_text(MERGED_BODY, encoding="utf-8")
+
+    result = _run(
+        "--path", str(vault),
+        "--canonical", "Canonical.md",
+        "--retire", "Retired.md",
+        "--merged-body-file", str(body_file),
+        "--apply",
+    )
+    assert result.returncode == 0, result.stderr
+    fm = yaml.safe_load((vault / "Canonical.md").read_text(encoding="utf-8").split("---")[1])
+    retired_entries = yaml.safe_load(TIMELINE_RETIRED.split("---")[1])["timeline"]
+    if canonical_has_timeline:
+        # The entry both notes carry is kept once, in the canonical note's place.
+        canonical_entries = yaml.safe_load(TIMELINE_CANONICAL.split("---")[1])["timeline"]
+        assert fm["timeline"] == canonical_entries + retired_entries[1:]
+    else:
+        assert fm["timeline"] == retired_entries
+
+
+def test_multi_line_value_keeps_the_frontmatter_readable(tmp_path):
+    """A block scalar was written back without quotes, its second line at the
+    left margin, and YAML could then read no field of the merged note."""
+    vault = _vault(tmp_path)
+    canonical = CANONICAL.replace(
+        "ai-first: true", "summary: |-\n  First line\n  Second line\nai-first: true"
+    )
+    _write_pair(vault, canonical=canonical)
+    body_file = tmp_path / "body.md"
+    body_file.write_text(MERGED_BODY, encoding="utf-8")
+
+    result = _run(
+        "--path", str(vault),
+        "--canonical", "Canonical.md",
+        "--retire", "Retired.md",
+        "--merged-body-file", str(body_file),
+        "--apply",
+    )
+    assert result.returncode == 0, result.stderr
+    fm = yaml.safe_load((vault / "Canonical.md").read_text(encoding="utf-8").split("---")[1])
+    assert fm["summary"] == "First line\nSecond line"
+    assert fm["status"] == "exploring"
